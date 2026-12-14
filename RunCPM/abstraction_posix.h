@@ -616,6 +616,12 @@ static void _console_init(void) {
     _new_term.c_lflag &= ~ECHO;   /* Do not echo input characters */
     _new_term.c_lflag &= ~ISIG;   /* ^C and ^Z do not generate signals */
     _new_term.c_iflag &= INLCR;   /* Translate NL to CR on input */
+    _new_term.c_iflag &= ~IXON;   /* ^S (software flow control stop) does nothing */
+    _new_term.c_iflag &= ~IXOFF;  /* ^Q (software flow control resume) does nothing */
+
+    /* disable vdiscard (^O) and vlnext (^V) processing */
+    _new_term.c_cc[VDISCARD] = _POSIX_VDISABLE;
+    _new_term.c_cc[VLNEXT] = _POSIX_VDISABLE;
 
     tcsetattr(0, TCSANOW, &_new_term); /* Apply changes immediately */
 
