@@ -6,6 +6,8 @@
 //  - Define GIGA_DISPLAY to mirror the console on the Giga Display Shield.
 //    Leave it undefined if there is no shield: no display code or library is used then.
 #define GIGA_DISPLAY
+// Display text color: GIGA_DISPLAY_WHITE, GIGA_DISPLAY_GREEN or GIGA_DISPLAY_AMBER
+#define GIGA_DISPLAY_COLOR GIGA_DISPLAY_WHITE
 // mbed headers must come before SdFat.h, as its F() macro breaks them
 #include <Arduino_USBHostMbed5.h>
 #if defined(GIGA_DISPLAY)

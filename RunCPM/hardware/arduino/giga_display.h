@@ -23,14 +23,33 @@
 #ifndef GIGA_DISPLAY_ROTATION
 #define GIGA_DISPLAY_ROTATION 1 // 1 or 3: landscape, set to 3 to turn the picture upside down
 #endif
+// Text color scheme, set GIGA_DISPLAY_COLOR to one of these (in RunCPM.ino)
+#define GIGA_DISPLAY_WHITE 0
+#define GIGA_DISPLAY_GREEN 1
+#define GIGA_DISPLAY_AMBER 2
+#ifndef GIGA_DISPLAY_COLOR
+#define GIGA_DISPLAY_COLOR GIGA_DISPLAY_WHITE
+#endif
+
+// RGB565 normal and bold text colors; define these directly for a custom scheme
+#if GIGA_DISPLAY_COLOR == GIGA_DISPLAY_GREEN
+#define GD_SCHEME_FG 0x07E0   // green phosphor
+#define GD_SCHEME_BOLD 0xAFF5 // brighter green
+#elif GIGA_DISPLAY_COLOR == GIGA_DISPLAY_AMBER
+#define GD_SCHEME_FG 0xFC00   // amber
+#define GD_SCHEME_BOLD 0xFEA0 // light amber
+#else
+#define GD_SCHEME_FG 0xC618   // light gray
+#define GD_SCHEME_BOLD 0xFFFF // white
+#endif
 #ifndef GIGA_DISPLAY_FG
-#define GIGA_DISPLAY_FG 0x07E0 // RGB565 green phosphor
+#define GIGA_DISPLAY_FG GD_SCHEME_FG
+#endif
+#ifndef GIGA_DISPLAY_BOLD
+#define GIGA_DISPLAY_BOLD GD_SCHEME_BOLD
 #endif
 #ifndef GIGA_DISPLAY_BG
 #define GIGA_DISPLAY_BG 0x0000
-#endif
-#ifndef GIGA_DISPLAY_BOLD
-#define GIGA_DISPLAY_BOLD 0xAFF5 // brighter green
 #endif
 
 #define GD_COLS 80
