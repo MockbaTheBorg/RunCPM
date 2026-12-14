@@ -210,7 +210,8 @@ bool _sys_extendfile(char *fn, unsigned long fpos) {
     digitalWrite(LED, HIGH ^ LEDinv);
     if (f = SD.open(fn, O_WRITE | O_APPEND)) {
         if (fpos > f.size()) {
-            for (i = 0; i < f.size() - fpos; ++i) {
+            unsigned long gap = fpos - f.size();
+            for (i = 0; i < gap; ++i) {
                 if (f.write((uint8)0) != 1) {
                     result = false;
                     break;
@@ -524,6 +525,11 @@ uint32 _HardwareIn(const uint32 Port) {
 /* Console abstraction functions */
 /*===============================================================================*/
 
+// A board file can define CONSOLE_EXTRA_PUTCH(ch) to also send console output elsewhere
+#ifndef CONSOLE_EXTRA_PUTCH
+#define CONSOLE_EXTRA_PUTCH(ch)
+#endif
+
 int _kbhit(void) {
     return (Serial.available());
 }
@@ -534,18 +540,21 @@ uint8 _getch(void) {
     return (Serial.read());
 }
 
+void _putch(uint8 ch) {
+    Serial.write(ch);
+    CONSOLE_EXTRA_PUTCH(ch);
+}
+
 uint8 _getche(void) {
     uint8 ch = _getch();
-    Serial.write(ch);
+    _putch(ch);
     return (ch);
 }
 
-void _putch(uint8 ch) {
-    Serial.write(ch);
-}
-
 void _clrscr(void) {
-    Serial.println("\e[H\e[J");
+    const char *s = "\e[H\e[J\r\n";
+    while (*s)
+        _putch(*s++);
 }
 
 #endif

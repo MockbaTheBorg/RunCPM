@@ -1,5 +1,18 @@
 #include "globals.h"
 
+#if defined(ARDUINO_GIGA)
+// Arduino Giga R1 options:
+//  - The disk is a USB drive on the USB-A host port (see hardware/arduino/giga_usb.h).
+//  - Define GIGA_DISPLAY to mirror the console on the Giga Display Shield.
+//    Leave it undefined if there is no shield: no display code or library is used then.
+#define GIGA_DISPLAY
+// mbed headers must come before SdFat.h, as its F() macro breaks them
+#include <Arduino_USBHostMbed5.h>
+#if defined(GIGA_DISPLAY)
+#include <Arduino_GigaDisplay_GFX.h>
+#endif
+#endif
+
 #include <SPI.h>
 
 #define SDFAT_FILE_TYPE 1 // Uncomment for Due, Teensy and Pico
@@ -9,11 +22,19 @@
 
 // Board definitions go into the "hardware" folder, if you use a board different than the
 // Arduino DUE, choose/change a file from there and reference that file here
+#if defined(ARDUINO_GIGA)
+#include "hardware/arduino/giga_usb.h"
+#else
 #include "hardware/arduino/due_sd_tf.h"
+#endif
 
 // Delays for LED blinking
 #define sDELAY 50
 #define DELAY 100
+
+#if defined(ARDUINO_GIGA) && defined(GIGA_DISPLAY)
+#include "hardware/arduino/giga_display.h"
+#endif
 
 #include "abstraction_arduino.h"
 
