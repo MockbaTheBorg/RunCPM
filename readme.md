@@ -19,8 +19,8 @@ RunCPM then evolved as more and more CP/M applications were added to its compati
 ## Arduino / Teensy / ESP32 / STM32
 
 RunCPM builds on Arduino IDE 1.8.7 or later.<br>
-RunCPM currently runs on the Arduino DUE, the Teensy 3.5 and up, the ESP32, and some STM32 boards, as it requires a fair amount of RAM to run (64K used to be a lot back in those days).<br>
-If using the Arduino DUE, RunCPM also needs an SD (or microSD) card shield to store the CP/M files. The Teensy has an on-board microSD adapter. Some ESP32 and STM32 boards may need external SD card adapters.
+RunCPM currently runs on the Arduino DUE, the Arduino Giga R1, the Teensy 3.5 and up, the ESP32, and some STM32 boards, as it requires a fair amount of RAM to run (64K used to be a lot back in those days).<br>
+If using the Arduino DUE, RunCPM also needs an SD (or microSD) card shield to store the CP/M files. The Teensy has an on-board microSD adapter. The Arduino Giga R1 uses a USB drive on its USB-A host port instead (see **Arduino Giga R1** below). Some ESP32 and STM32 boards may need external SD card adapters.
 
 Arduino digital and analog read/write support was added by Krzysztof Kliś through extra non-standard BDOS calls (see the bottom of cpm.h file for details).
 
@@ -31,7 +31,7 @@ It is theoretically possible to run it on an Arduino which has enough Flash (at 
 
 When using Arduino boards, the serial speed and other parameters may be set by editing the RunCPM.ino sketch. The default serial speed is 9600 for compatibility with vintage terminals.<br>
 
-If building for the Teensy, ESP32 and STM32, please read the entire document, as there is more information below.
+If building for the Giga, Teensy, ESP32 and STM32, please read the entire document, as there is more information below.
 
 You will also need to set the correct board definition. To do this, look for the following line in RunCPM.ino: `#include "hardware/due.h"`
 
@@ -189,6 +189,7 @@ https://www.hackster.io/news/kian-ryan-s-tiny-2040-build-could-be-the-smallest-c
 ## RunCPM compatible boards tested so far
 
 https://store.arduino.cc/usa/arduino-due<br>
+https://store.arduino.cc/products/giga-r1-wifi - CP/M disk on a USB drive, optional Giga Display Shield<br>
 https://www.pjrc.com/store/teensy35.html<br>
 https://www.pjrc.com/store/teensy36.html<br>
 https://www.pjrc.com/store/teensy40.html - With TEENSY4_AUDIO board<br>
@@ -208,6 +209,7 @@ It was also successfully built and ran on the Kindle Keyboard 3G.
 ## Building dependencies
 
 For the Arduino DUE, support for it needs to be added through the board manager.<br>
+For the Arduino Giga R1, install "Arduino Mbed OS Giga Boards" through the board manager, and the Arduino_USBHostMbed5 library (plus Arduino_GigaDisplay_GFX if using the Display Shield) through the library manager.<br>
 For the Teensy, follow the instructions from here: https://www.pjrc.com/teensy/td_download.html<br>
 For the ESP32, follow the instructions from here: https://randomnerdtutorials.com/installing-the-esp32-board-in-arduino-ide-windows-instructions/<br>
 For the STM32, follow the instructions from here: https://github.com/stm32duino/Arduino_Core_STM32<br>
@@ -236,6 +238,35 @@ The ESP32 build uses SPI mode for accessing the SD card.<br>
 ## STM32 Limitations
 
 The STM32 build uses Soft SPI mode for accessing the SD card.<br>
+
+## Arduino Giga R1
+
+The Giga has no SD card slot, so the CP/M disk lives on a USB drive (a pen drive or a USB card reader) plugged into its USB-A host port. The drive is accessed through the same SdFat library as the other boards. The board files are hardware/arduino/giga_usb.h and hardware/arduino/giga_display.h, and RunCPM.ino selects them automatically when building for the Giga.
+
+Building:
+* Install the "Arduino Mbed OS Giga Boards" package (board manager), and the SdFat, Arduino_USBHostMbed5 and (if using the Display Shield) Arduino_GigaDisplay_GFX libraries (library manager).
+* Set SDFAT_FILE_TYPE to 1 as described in **SdFat library change** above.
+* SdFat must also be built with its block device interface enabled, so that it can use the USB drive. Either edit SdFatConfig.h (line 227 as of version 2.3.0) changing<br>
+```#define USE_BLOCK_DEVICE_INTERFACE 0```<br>
+to<br>
+```#define USE_BLOCK_DEVICE_INTERFACE 1```<br>
+or, when building with arduino-cli, pass it as a build flag:<br>
+```arduino-cli compile -b arduino:mbed_giga:giga --build-property "build.extra_flags=-DUSE_BLOCK_DEVICE_INTERFACE=1" RunCPM```<br>
+If this is missing, the build stops with an error saying so.
+* The sketch folder must not contain main.c (it is only used for the non-Arduino builds), as the Arduino IDE compiles every source file it finds there.
+
+The USB drive:
+* Must be formatted FAT16 or FAT32 (exFAT is not supported), with the usual RunCPM folder structure (A/0, B/0 ...) on its root.
+* Not every USB card reader works with the Giga USB host driver. If RunCPM stops at "Initializing SD card." or reports "USB drive did not initialize.", try a different reader or a pen drive.
+* RunCPM waits up to 15 seconds for the drive at startup.
+
+The console is the Giga's USB-C port, which shows up as a USB serial port on the computer (for example /dev/ttyACM0 on Linux or a COM port on Windows). The serial speed setting has no effect on it. RunCPM starts when a terminal program opens the port.
+
+Giga Display Shield:
+* If the Giga Display Shield is attached, RunCPM also shows the console on it as an 80x24 VT100/ANSI terminal, with cursor addressing, scroll regions, line and character insert/delete, bold/underline/reverse attributes, ANSI colors and the CP437 character set. This is enough for WordStar and other programs installed for a VT100 terminal. Keyboard input still comes from the serial console.
+* This is controlled by `#define GIGA_DISPLAY` in RunCPM.ino. Remove or comment it out if there is no Display Shield: no display code is then built and the Arduino_GigaDisplay_GFX library is not needed.
+* `#define GIGA_DISPLAY_COLOR` selects the text color: GIGA_DISPLAY_WHITE (default), GIGA_DISPLAY_GREEN or GIGA_DISPLAY_AMBER. GIGA_DISPLAY_FG, GIGA_DISPLAY_BOLD and GIGA_DISPLAY_BG can be defined as RGB565 values for custom colors.
+* If the picture is upside down, define GIGA_DISPLAY_ROTATION as 3.
 
 ## Dedications
 
