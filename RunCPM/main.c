@@ -110,11 +110,30 @@ int main(int argc, char *argv[]) {
     _PatchBIOS();
     #endif
     while (TRUE) {
-        _puts(CCPHEAD);
+    #ifdef CCP_DR3
+        if (Status != STATUS_RESTART) // Like CP/M 3, only show the header on a cold boot
+    #endif
+            _puts(CCPHEAD);
         _PatchCPM(); // Patches the CP/M entry points and other things in
         Status = 0;
     #ifdef CCP_INTERNAL
         _ccp();
+    #elif defined(CCP_DR3)
+        {
+            // As a CP/M 3 BIOS does on every boot: load CCP.COM from A: user 0
+            // at 0100h and jump to it
+            uint8 ccpPath[16] = {'A', FOLDERCHAR, '0', FOLDERCHAR, 0};
+            strcat((char *)ccpPath, CCPfile);
+            if (!_sys_exists(ccpPath)) {
+                _puts("Unable to load A:" CCPfile ".\r\nCPU halted.\r\n");
+                break;
+            }
+            _RamLoad(ccpPath, CCPaddr, 0);
+        }
+        Z80reset();
+        SET_LOW_REGISTER(BC, _RamRead(DSKByte));
+        PC = CCPaddr;
+        Z80run(cpuDelayInstructions);
     #else
         if (!_sys_exists((uint8 *)CCPname)) {
             _puts("Unable to load CP/M CCP.\r\nCPU halted.\r\n");

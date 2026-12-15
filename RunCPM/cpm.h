@@ -178,6 +178,12 @@ static void _PatchBIOS(void) {
     }
 } //_PatchBIOS
 
+
+#ifndef ABDOS
+static void _SCBinit(void);
+static void _SCBexport(void);
+#endif
+
 static void _PatchCPM(void) {
     uint16 i;
 
@@ -196,6 +202,15 @@ static void _PatchCPM(void) {
     /* BDOS entry point (0x0005) */
     _RamWrite(0x0005, JP);
     _RamWrite16(0x0006, BDOSjmppage + 0x06);
+#ifndef ABDOS
+    if (Status != STATUS_RESTART)
+        _SCBinit(); // Cold boot: build the System Control Block
+    #ifdef CPM3
+    // As the CP/M 3 BIOS does on every boot, take the BDOS entry from the SCB
+    // top of TPA (@MXTPA), so resident system extensions (RSXs) stay chained in.
+    _RamWrite16(0x0006, _RamRead16(SCBaddr + SCB_MXTPA));
+    #endif
+#endif
 
     // **********  Patch CP/M Version into the memory so the CCP can see it
 #ifdef ABDOS
@@ -546,6 +561,175 @@ void _logBdosOut(uint8 ch) {
 } // _logBdosOut
 #endif // ifdef DEBUGLOG
 
+/* Packed BCD helpers for the CP/M 3 clock (BDOS 104/105, BIOS TIME) */
+#define BCD2DEC(b) ((((b) >> 4) & 0x0F) * 10 + ((b) & 0x0F))
+#define DEC2BCD(d) ((uint8)((((d) / 10) << 4) | ((d) % 10)))
+
+/* Whole days between 1978-01-01 and the given local date (day 1 = 1978-01-01) */
+static uint16 _daysSince1978(struct tm *lt) {
+    struct tm base, day;
+    memset(&base, 0, sizeof(base));
+    base.tm_year = 78;
+    base.tm_mon = 0;
+    base.tm_mday = 1;
+    base.tm_hour = 12; // noon, to avoid DST midnight ambiguity
+    base.tm_isdst = -1;
+    day = *lt;
+    day.tm_hour = 12;
+    day.tm_min = 0;
+    day.tm_sec = 0;
+    day.tm_isdst = -1;
+    return (uint16)((mktime(&day) - mktime(&base)) / 86400 + 1);
+}
+
+/* Reads the emulated clock as a CP/M 3 date: day count and BCD hour/min/sec */
+static void _clockGet(uint16 *days, uint8 *hour, uint8 *mins, uint8 *secs) {
+    time_t now = time(NULL) + clockOffset;
+    struct tm cur = *localtime(&now);
+    *hour = DEC2BCD(cur.tm_hour);
+    *mins = DEC2BCD(cur.tm_min);
+    *secs = DEC2BCD(cur.tm_sec);
+    *days = _daysSince1978(&cur);
+}
+
+/* Sets the emulated clock from a CP/M 3 date (day count, BCD hour/min/sec) */
+static void _clockSet(uint16 days, uint8 hour, uint8 mins, uint8 secs) {
+    struct tm base;
+    time_t baseT, target;
+    memset(&base, 0, sizeof(base));
+    base.tm_year = 78;
+    base.tm_mon = 0;
+    base.tm_mday = 1;
+    base.tm_hour = 12;
+    base.tm_isdst = -1;
+    baseT = mktime(&base);
+    // baseT is noon on day 1; rewind to midnight, then add the date fields
+    target = baseT - 12 * 3600 + (time_t)(days - 1) * 86400
+             + (time_t)BCD2DEC(hour) * 3600 + (time_t)BCD2DEC(mins) * 60 + BCD2DEC(secs);
+    clockOffset = (long)(target - time(NULL));
+}
+
+#ifndef ABDOS
+/*
+   System Control Block (SCB)
+
+   100 bytes at the end of the BDOS entry page, laid out exactly as in the
+   Digital Research CP/M 3 BDOS (BDOS30.ASM). Programs read and write it via
+   BDOS 49, and the CCP, LOADER and utilities such as SHOW, SETDEF and DATE
+   also address it directly through the SCB base address (SCB offset 3Ah).
+
+   BDOS state that programs may change in the SCB behind the BDOS' back (DMA,
+   current disk and user, multi-sector count, error mode, console mode, output
+   delimiter, program return code) is read from the SCB when a BDOS call
+   starts (_SCBimport) and written back when it ends (_SCBexport). The SCB is
+   kept under CP/M 2.2 as well, where it lives in memory no 2.2 program uses.
+ */
+
+/* Copies the emulated clock into the SCB date/time fields */
+static void _SCBputTime(void) {
+    uint16 days;
+    uint8 h, m, sec;
+    _clockGet(&days, &h, &m, &sec);
+    _RamWrite16(SCBaddr + SCB_DATE, days);
+    _RamWrite(SCBaddr + SCB_HOUR, h);
+    _RamWrite(SCBaddr + SCB_MIN, m);
+    _RamWrite(SCBaddr + SCB_SEC, sec);
+}
+
+/* Builds the SCB on a cold boot */
+static void _SCBinit(void) {
+    uint16 i;
+    for (i = 0x90; i < 0x100; ++i) // olog, rlog, patch flags and the SCB
+        _RamWrite(SCBpage + i, 0x00);
+    _RamWrite16(SCBpage + 0x98, BDOSjmppage + 6); // Real BDOS entry point
+    _RamWrite(SCBpage + 0x9A, 0xAF);              // XRA A
+    _RamWrite(SCBpage + 0x9B, RET);               // RET (target of the SCB error jump)
+    #ifdef CPM3
+    _RamWrite(SCBaddr + SCB_VERSION, 0x31);
+    #else
+    _RamWrite(SCBaddr + SCB_VERSION, 0x22);
+    #endif
+    _RamWrite(SCBaddr + SCB_CONWIDTH, 79);
+    _RamWrite(SCBaddr + SCB_CONPAGE, 24);
+    _RamWrite16(SCBaddr + SCB_CIVEC, 0x8000); // All devices redirected to device 0 (CRT)
+    _RamWrite16(SCBaddr + SCB_COVEC, 0x8000);
+    _RamWrite16(SCBaddr + SCB_AIVEC, 0x4000); // Device 1 (AUX)
+    _RamWrite16(SCBaddr + SCB_AOVEC, 0x4000);
+    _RamWrite16(SCBaddr + SCB_LOVEC, 0x2000); // Device 2 (LPT)
+    _RamWrite(SCBaddr + SCB_PGMODE, 0xFF);    // Page mode off: RunCPM consoles scroll
+    _RamWrite(SCBaddr + SCB_PGDEFAULT, 0xFF);
+    _RamWrite(SCBaddr + SCB_OUTDELIM, '$');
+    _RamWrite16(SCBaddr + SCB_SCBBASE, SCBaddr);
+    _RamWrite16(SCBaddr + SCB_DMA, 0x0080);
+    _RamWrite(SCBaddr + SCB_MULTICNT, 1);
+    _RamWrite(SCBaddr + SCB_DRVCHAIN, 0x00);  // Search chain: default drive only
+    _RamWrite(SCBaddr + SCB_DRVCHAIN + 1, 0xFF);
+    _RamWrite(SCBaddr + SCB_DRVCHAIN + 2, 0xFF);
+    _RamWrite(SCBaddr + SCB_DRVCHAIN + 3, 0xFF);
+    _RamWrite(SCBaddr + SCB_TEMPDRV, 0x01);   // A:, where RunCPM looks for $$$.SUB
+    _RamWrite(SCBaddr + SCB_BDOSFLGS, 0x80);  // Long error messages
+    #if BANKS > 1
+    _RamWrite16(SCBaddr + SCB_COMBASE, COMMONaddr);
+    #endif
+    _RamWrite(SCBaddr + SCB_ERRJMP, JP);
+    _RamWrite16(SCBaddr + SCB_ERRJMP + 1, SCBpage + 0x9A);
+    _RamWrite16(SCBaddr + SCB_MXTPA, BDOSjmppage + 6);
+    _SCBputTime();
+
+    dmaAddr = 0x0080;
+    multiRecordCount = 1;
+    errorMode = 0;
+    consoleMode = 0;
+    outputDelimiter = '$';
+    programRetCode = 0;
+    _SCBexport();
+}
+
+/* Values last written to the SCB by _SCBexport. A field is only taken from the
+   SCB when it differs from these, i.e. when a program changed it, so changes
+   RunCPM makes to its own state between BDOS calls (internal CCP, BIOS SETDMA)
+   are not undone. */
+static uint16 scbDma = 0x0080, scbConMode = 0, scbRetCode = 0;
+static uint8 scbDrive = 0, scbUser = 0, scbMulti = 1, scbErrMode = 0, scbDelim = '$';
+
+/* Loads the BDOS state a program may have changed directly in the SCB */
+static void _SCBimport(void) {
+    uint16 w;
+    uint8 b;
+    if ((w = _RamRead16(SCBaddr + SCB_DMA)) != scbDma)
+        dmaAddr = w;
+    if ((b = _RamRead(SCBaddr + SCB_DRIVE)) != scbDrive)
+        cDrive = b & 0x0F;
+    if ((b = _RamRead(SCBaddr + SCB_USER)) != scbUser)
+        userCode = b & 0x1F;
+    if ((b = _RamRead(SCBaddr + SCB_MULTICNT)) != scbMulti)
+        multiRecordCount = (b >= 1 && b <= 128) ? b : 1;
+    if ((b = _RamRead(SCBaddr + SCB_ERRMODE)) != scbErrMode)
+        errorMode = b;
+    if ((w = _RamRead16(SCBaddr + SCB_CONMODE)) != scbConMode)
+        consoleMode = w;
+    if ((b = _RamRead(SCBaddr + SCB_OUTDELIM)) != scbDelim)
+        outputDelimiter = b;
+    if ((w = _RamRead16(SCBaddr + SCB_CLPERR)) != scbRetCode)
+        programRetCode = w;
+}
+
+/* Stores the BDOS state back into the SCB */
+static void _SCBexport(void) {
+    _RamWrite16(SCBaddr + SCB_DMA, scbDma = dmaAddr);
+    _RamWrite(SCBaddr + SCB_DRIVE, scbDrive = cDrive);
+    _RamWrite(SCBaddr + SCB_USER, scbUser = userCode);
+    _RamWrite(SCBaddr + SCB_MULTICNT, scbMulti = multiRecordCount);
+    _RamWrite(SCBaddr + SCB_ERRMODE, scbErrMode = errorMode);
+    _RamWrite16(SCBaddr + SCB_CONMODE, scbConMode = consoleMode);
+    _RamWrite(SCBaddr + SCB_OUTDELIM, scbDelim = outputDelimiter);
+    _RamWrite16(SCBaddr + SCB_CLPERR, scbRetCode = programRetCode);
+}
+#else
+    #define _SCBimport()
+    #define _SCBexport()
+#endif // ifndef ABDOS
+
 void _Bios(void) {
     uint8 ch = LOW_REGISTER(PCX);
     uint8 disk[2] = {'A', 0};
@@ -666,7 +850,14 @@ void _Bios(void) {
         isXmove = FALSE;
         break;
     }
-    case B_TIME: { // 26 - Get/Set SCB time
+    case B_TIME: { // 26 - Get/Set SCB time (C = 0: clock to SCB, C = 0FFh: SCB to clock)
+#ifndef ABDOS
+        if (LOW_REGISTER(BC) == 0xFF)
+            _clockSet(_RamRead16(SCBaddr + SCB_DATE), _RamRead(SCBaddr + SCB_HOUR),
+                      _RamRead(SCBaddr + SCB_MIN), _RamRead(SCBaddr + SCB_SEC));
+        else
+            _SCBputTime();
+#endif
         break;
     }
     case B_SELMEM: { // 27 - Select memory bank
@@ -718,22 +909,97 @@ void _Bios(void) {
 #endif
 } // _Bios
 
-/* Packed BCD helpers for the CP/M 3 clock (BDOS 104/105) */
-#define BCD2DEC(b) ((((b) >> 4) & 0x0F) * 10 + ((b) & 0x0F))
-#define DEC2BCD(d) ((uint8)((((d) / 10) << 4) | ((d) % 10)))
+/*
+   Filename parser of BDOS 152, a C rendering of PARSE 3.0b (CPMBDOS1.ASM).
+   filename = [d:]file[.type][;password]
+ */
+static uint8 _parseDelim(uint8 c) {
+    static const char delims[] = "\r\t .,:;[]=<>|";
+    return (c == 0 || strchr(delims, c) != NULL);
+}
 
-/* Difference (in seconds) between the host clock and the clock set via
-   BDOS 104 (T_SET). Lets a set time round-trip through BDOS 105 (T_GET). */
-static long clockOffset = 0;
+static uint8 _parseUpper(uint8 c) {
+    if (c >= 'a' && c <= 'z')
+        c &= 0x5F;
+    return c & 0x7F;
+}
 
-/* Program return code, get/set via BDOS 108 (P_CODE). */
-static uint16 programRetCode = 0;
+// Copies one field (name, type or password) into the FCB. Returns FALSE on a
+// control character or a field overflow.
+static uint8 _parseField(uint16 *src, uint16 dst, uint8 size, uint8 wild, uint8 *count) {
+    uint8 c, n = 0;
+    while (!_parseDelim(c = _RamRead(*src))) {
+        if (c < ' ' || n >= size)
+            return FALSE;
+        ++*src;
+        if (wild && c == '*') {
+            while (n < size)
+                _RamWrite(dst + n++, '?');
+        } else {
+            _RamWrite(dst + n++, _parseUpper(c));
+        }
+    }
+    if (count)
+        *count = n;
+    return TRUE;
+}
 
-/* Console mode word, get/set via BDOS 109 (C_MODE). RunCPM's console layer is
-   already raw (no ^S pause, no tab expansion, no ^C termination, no ^P echo),
-   so most "disable" bits are effectively always on. Bits 8-9 are honored by
-   function 11 (Get console status). */
-static uint16 consoleMode = 0;
+static uint16 _ParseFilename(uint16 src, uint16 fcb) {
+    uint8 i, c, pwlen;
+
+    _RamWrite(fcb, 0);
+    for (i = 1; i < 12; ++i)
+        _RamWrite(fcb + i, ' ');  // name and type
+    for (i = 12; i < 16; ++i)
+        _RamWrite(fcb + i, 0);    // EX, S1, S2, RC
+    for (i = 16; i < 24; ++i)
+        _RamWrite(fcb + i, ' ');  // password
+    for (i = 24; i < 36; ++i)
+        _RamWrite(fcb + i, 0);    // 2nd half of the map, CR, R0-R2
+
+    while ((c = _RamRead(src)) == ' ' || c == '\t') // skip blanks and tabs
+        ++src;
+
+    if (_RamRead(src + 1) == ':') { // drive
+        c = _RamRead(src);
+        if (!_parseDelim(c)) {
+            c = _parseUpper(c);
+            if (c < 'A' || c > 'P')
+                return 0xFFFF;
+            _RamWrite(fcb, c - 'A' + 1);
+            src += 2;
+        }
+    }
+    if (!_parseDelim(_RamRead(src))) { // a name is only scanned if it does not start with a delimiter
+        if (!_parseField(&src, fcb + 1, 8, TRUE, NULL))
+            return 0xFFFF;
+        if (_RamRead(src) == '.') {
+            ++src;
+            if (!_parseField(&src, fcb + 9, 3, TRUE, NULL))
+                return 0xFFFF;
+        }
+        if (_RamRead(src) == ';') {
+            ++src;
+            if (!_parseField(&src, fcb + 16, 8, FALSE, &pwlen))
+                return 0xFFFF;
+            _RamWrite(fcb + 26, pwlen);
+        }
+    }
+
+    // Skip trailing blanks. If the next character is not a delimiter, return
+    // the address where the name ended; at the end of the line return 0000h;
+    // otherwise return the address of the delimiter.
+    {
+        uint16 end = src;
+        while ((c = _RamRead(src)) == ' ' || c == '\t')
+            ++src;
+        if (!_parseDelim(c))
+            return end;
+        if (c == 0 || c == '\r')
+            return 0x0000;
+        return src;
+    }
+}
 
 void _Bdos(void) {
     uint8 ch = LOW_REGISTER(BC);
@@ -744,6 +1010,14 @@ void _Bdos(void) {
 
     HL = 0x0000;                            // HL is reset by the BDOS
     SET_LOW_REGISTER(BC, LOW_REGISTER(DE)); // C ends up equal to E
+
+    _SCBimport(); // Pick up anything a program changed directly in the SCB
+    bdosHwErr = 0;
+    bdosFunc = ch;
+#ifndef ABDOS
+    _RamWrite(SCBaddr + SCB_FX, ch);
+    _RamWrite16(SCBaddr + SCB_INFO, DE);
+#endif
 
     switch (ch) {
 #ifndef ABDOS
@@ -1364,7 +1638,12 @@ void _Bdos(void) {
        C = 27 (1Bh) : Get ADDR(Alloc)
      */
     case DRV_ALLOCVEC: {
-        HL = SCBaddr;
+#if ALVaddr
+        _BuildALV();
+        HL = ALVaddr;
+#else
+        HL = BDOSpage + 3; // No room for an allocation vector in this memory layout
+#endif
         break;
     }
 
@@ -1492,6 +1771,7 @@ void _Bdos(void) {
                 H = Physical Error
      */
     case F_TESTWRITE: {
+        HL = 0x00FF; // Not supported by the CP/M 3 BDOS (MP/M only)
         break;
     }
 
@@ -1500,6 +1780,7 @@ void _Bdos(void) {
        DE = address of FCB
        Returns: A = return code
                 H = Physical Error
+       CP/M 3 is single user: the call is accepted and A = 0 returned.
      */
     case F_LOCKFILE: {
         break;
@@ -1547,6 +1828,7 @@ void _Bdos(void) {
        Returns: None
      */
     case F_ERRMODE: {
+        errorMode = LOW_REGISTER(DE);
         break;
     }
 
@@ -1558,6 +1840,14 @@ void _Bdos(void) {
                 Binary result in the first 3 bytes of current DMA buffer
      */
     case DRV_SPACE: {
+        uint8 oldDrive = cDrive;
+        if (!_SelectDisk(LOW_REGISTER(DE) + 1)) {
+            uint32 recs = _FreeRecords();
+            _RamWrite(dmaAddr, recs & 0xFF);
+            _RamWrite(dmaAddr + 1, (recs >> 8) & 0xFF);
+            _RamWrite(dmaAddr + 2, (recs >> 16) & 0xFF);
+        }
+        cDrive = oldDrive;
         break;
     }
 
@@ -1570,7 +1860,17 @@ void _Bdos(void) {
        and the CCP runs the chained command.
      */
     case P_CHAIN: {
-#ifdef CPM3
+#if defined(CPM3) && defined(CCP_DR3)
+        // As the CP/M 3 BDOS does: flag the chain in the SCB CCP flags and warm
+        // boot. The CCP takes the command line from the default DMA buffer.
+        {
+            uint8 f = _RamRead(SCBaddr + SCB_CCPFLG1) | 0x80;
+            if (LOW_REGISTER(DE) == 0xFF)
+                f |= 0x40; // chained program inherits the current drive/user
+            _RamWrite(SCBaddr + SCB_CCPFLG1, f);
+            Status = STATUS_RESTART;
+        }
+#elif defined(CPM3)
         uint16 src = 0x0080;
         uint8 n = 0;
         uint8 c;
@@ -1623,16 +1923,24 @@ void _Bdos(void) {
                 value naturally falls out of HL's low half.
      */
     case S_SCB: {
+#ifndef ABDOS
         uint16 pb = DE;
         uint8 offset = _RamRead(pb + 0);
         uint8 set = _RamRead(pb + 1);
+        if (offset >= 99) // Out of range: the BDOS ignores the call
+            break;
         if (set == 0xFF) {                  // set byte
             _RamWrite(SCBaddr + offset, _RamRead(pb + 2));
+            _SCBimport();                   // the BDOS state may have changed
         } else if (set == 0xFE) {           // set word
             _RamWrite16(SCBaddr + offset, _RamRead16(pb + 2));
+            _SCBimport();
         } else {                            // get byte/word
+            if (offset >= SCB_DATE - 1 && offset <= SCB_SEC)
+                _SCBputTime();              // keep the date/time current
             HL = _RamRead16(SCBaddr + offset);
         }
+#endif
         break;
     }
 
@@ -1672,12 +1980,20 @@ void _Bdos(void) {
     }
 
     /*
-       ToDo: C = 59 (3Bh) : Load Overlay (CPM3)
-       DE = address of FCB
-       Returns: A = return code
-                H = Physical Error
+       C = 59 (3Bh) : Load Overlay (CPM3)
+       DE = address of FCB (load address in the random record field), or
+            0000h to initialize RSXs
+       Returns: A = 0 (loaded), 0FEh (does not fit), 0FFh (not found)
+       Under the DR CCP this call is handled by the LOADER RSX and never gets
+       here. Without it (internal CCP), RunCPM loads the file itself.
      */
     case P_LOAD: {
+#ifdef CPM3
+        if (WORD16(DE) != 0)
+            HL = _LoadOverlay(DE);
+#else
+        HL = 0x00FF;
+#endif
         break;
     }
 
@@ -1697,9 +2013,9 @@ void _Bdos(void) {
     }
 
     /*
-       ToDo: C = 98 (62h) : Free Blocks (CPM3)
-       Returns: A = return code
-                H = Physical Error
+       C = 98 (62h) : Free Blocks (CPM3)
+       Returns: A = 0
+       There is no allocation vector to rebuild, RunCPM keeps files on the host.
      */
     case F_CLEANUP: {
         break;
@@ -1720,22 +2036,26 @@ void _Bdos(void) {
     }
 
     /*
-       ToDo: C = 100 (64h) : Set Directory Label (CPM3)
+       C = 100 (64h) : Set Directory Label (CPM3)
        DE = address of FCB
-       Returns: A = Directory code
-                H = Extended or Physical Error
+       Returns: A = 0FFh, as in a non banked CP/M 3 (no directory labels)
      */
     case DRV_SETLABEL: {
+        HL = 0x00FF;
         break;
     }
 
     /*
-       ToDo: C = 101 (65h) : Return Directory Label Data (CPM3)
+       C = 101 (65h) : Return Directory Label Data (CPM3)
        E = Drive
-       Returns: A = Directory Label Data Byte or 0xFF
+       Returns: A = Directory Label Data Byte (0 = no label) or 0xFF
                 H = Physical Error
      */
     case DRV_GETLABEL: {
+        uint8 oldDrive = cDrive;
+        if (!_SelectDisk(LOW_REGISTER(DE) + 1))
+            HL = 0x0000; // No directory label
+        cDrive = oldDrive;
         break;
     }
 
@@ -1805,12 +2125,12 @@ void _Bdos(void) {
     }
 
     /*
-       ToDo: C = 103 (67h) : Write File XFCB (CPM3)
+       C = 103 (67h) : Write File XFCB (CPM3)
        DE = address of FCB
-       Returns: A = Directory code
-                H = Physical Error
+       Returns: A = 0FFh, as in a non banked CP/M 3 (no passwords)
      */
     case F_WRITEXFCB: {
+        HL = 0x00FF;
         break;
     }
 
@@ -1824,23 +2144,10 @@ void _Bdos(void) {
        Returns: None
      */
     case T_SET: {
-        uint16 days = _RamRead(DE) | (_RamRead(DE + 1) << 8);
-        uint8 hour = BCD2DEC(_RamRead(DE + 2));
-        uint8 mins = BCD2DEC(_RamRead(DE + 3));
-        uint8 secs = BCD2DEC(_RamRead(DE + 4));
-        struct tm base;
-        time_t baseT, target;
-        memset(&base, 0, sizeof(base));
-        base.tm_year = 78;          // 1978
-        base.tm_mon = 0;            // January
-        base.tm_mday = 1;           // 1st
-        base.tm_hour = 12;          // noon, to avoid DST midnight ambiguity
-        base.tm_isdst = -1;
-        baseT = mktime(&base);
-        // baseT is noon on day 1; rewind to midnight, then add the DAT fields
-        target = baseT - 12 * 3600 + (time_t)(days - 1) * 86400
-                 + (time_t)hour * 3600 + (time_t)mins * 60 + secs;
-        clockOffset = (long)(target - time(NULL));
+        _clockSet(_RamRead16(DE), _RamRead(DE + 2), _RamRead(DE + 3), _RamRead(DE + 4));
+#ifndef ABDOS
+        _SCBputTime();
+#endif
         break;
     }
 
@@ -1851,42 +2158,24 @@ void _Bdos(void) {
                 A = Seconds (in packed BCD format)
      */
     case T_GET: {
-        time_t now = time(NULL) + clockOffset;
-        struct tm cur, base;
-        time_t curNoon, baseNoon;
         uint16 days;
         uint8 hour, mins, secs;
-        cur = *localtime(&now);
-        hour = DEC2BCD(cur.tm_hour);
-        mins = DEC2BCD(cur.tm_min);
-        secs = DEC2BCD(cur.tm_sec);
-        // Day count = whole days between today (noon) and 1978-01-01 (noon)
-        cur.tm_hour = 12;
-        cur.tm_min = 0;
-        cur.tm_sec = 0;
-        cur.tm_isdst = -1;
-        curNoon = mktime(&cur);
-        memset(&base, 0, sizeof(base));
-        base.tm_year = 78;
-        base.tm_mon = 0;
-        base.tm_mday = 1;
-        base.tm_hour = 12;
-        base.tm_isdst = -1;
-        baseNoon = mktime(&base);
-        days = (uint16)((curNoon - baseNoon) / 86400 + 1);
-        _RamWrite(DE, days & 0xFF);
-        _RamWrite(DE + 1, (days >> 8) & 0xFF);
+        _clockGet(&days, &hour, &mins, &secs);
+        _RamWrite16(DE, days);
         _RamWrite(DE + 2, hour);
         _RamWrite(DE + 3, mins);
         _RamWrite(DE + 4, secs);
-        HL = secs;          // A (low byte of HL) = seconds in packed BCD
+#ifndef ABDOS
+        _SCBputTime();
+#endif
+        HL = secs; // A (low byte of HL) = seconds in packed BCD
         break;
     }
 
     /*
-       ToDo: C = 106 (6Ah) : Set Default Password (CPM3)
+       C = 106 (6Ah) : Set Default Password (CPM3)
        DE = Password Address
-       Returns: None
+       Returns: None (passwords are not supported, the call is ignored)
      */
     case F_PASSWD: {
         break;
@@ -1969,21 +2258,34 @@ void _Bdos(void) {
     }
 
     /*
-       ToDo: C = 112 (70h) : List Block (CPM3)
-       DE =  address of CCB
+       C = 112 (70h) : List Block (CPM3)
+       DE =  address of CCB (buffer address word, length word)
        Returns: None
      */
     case L_WRITEBLK: {
+#ifdef USE_LST
+        uint16 addr = _RamRead16(DE);
+        uint16 len = _RamRead16(DE + 2);
+        if (!lst_open) {
+            lst_dev = _sys_fopen_w((uint8 *)lst_file);
+            lst_open = TRUE;
+        }
+        if (lst_dev)
+            while (len--)
+                _sys_fputc(_RamRead(addr++), lst_dev);
+#endif
         break;
     }
 
     /*
-       ToDo: C = 152 (98h) : List Block (CPM3)
-       DE =  address of PFCB
-       Returns: HL = Return code
-                Parsed file control block
+       C = 152 (98h) : Parse Filename (CPM3)
+       DE =  address of PFCB (word: address of the ASCII file name,
+                              word: address of the FCB to fill in)
+       Returns: HL = 0FFFFh on error, 0000h if the name ends the line (00h
+                or CR), otherwise the address of the delimiter after the name
      */
     case F_PARSE: {
+        HL = _ParseFilename(_RamRead16(DE), _RamRead16(DE + 2));
         break;
     }
 
@@ -2140,9 +2442,21 @@ void _Bdos(void) {
         _puthex8(ch);
         _puts("\r\n");
 #endif // ifdef DEBUG
+#ifdef CPM3
+        // The CP/M 3 BDOS returns A = 0FFh for undefined functions below 128
+        if (ch < 128)
+            HL = 0x00FF;
+#endif
         break;
     }
     } // switch
+
+    // A CP/M 3 BDOS error that returned to the program (error mode 0FEh/0FFh)
+    // reports A = 0FFh and the extended error code in H
+    if (bdosHwErr)
+        HL = ((uint16)bdosHwErr << 8) | 0x00FF;
+
+    _SCBexport(); // Keep the SCB in step with the BDOS state
 
     // CP/M BDOS does this before returning
     SET_HIGH_REGISTER(BC, HIGH_REGISTER(HL));

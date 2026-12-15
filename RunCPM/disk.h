@@ -12,15 +12,80 @@
 #endif
 
 /*
-Disk errors
+Disk errors (numbered as the CP/M 3 extended error codes returned in H)
 */
-#define errWRITEPROT 1
-#define errSELECT 2
+#define errDISKIO 1
+#define errWRITEPROT 2
+#define errROFILE 3
+#define errSELECT 4
 
 #define RW (roVector & (1 << cDrive))
 
+#ifdef CPM3
+// Reports a BDOS error the CP/M 3 way. The error code is returned in H (with
+// A = 0FFh) unless the error mode (BDOS 45) is the default, in which case the
+// message is printed and the program terminated. Error mode 0FEh prints the
+// message and returns, 0FFh returns silently.
+static void _error3(uint8 error, uint8 drive) {
+    bdosHwErr = error;
+    #ifndef ABDOS
+    _RamWrite(SCBaddr + SCB_ERRDRV, drive);
+    #endif
+    if (errorMode != 0xFF) {
+        _puts("\r\nCP/M Error On ");
+        _putcon('A' + drive);
+        _puts(": ");
+        switch (error) {
+            case errWRITEPROT:
+                _puts("Read/Only Disk");
+                break;
+            case errROFILE:
+                _puts("Read/Only File");
+                break;
+            case errSELECT:
+                _puts("Invalid Drive");
+                break;
+            default:
+                _puts("Disk I/O");
+                break;
+        }
+    #ifndef ABDOS
+        if (_RamRead(SCBaddr + SCB_BDOSFLGS) & 0x80) { // Long error message
+            uint16 fcb = DE;
+            uint8 i, c;
+            _puts("\r\nBDOS Function = ");
+            _putdec(bdosFunc);
+            if ((bdosFunc >= 15 && bdosFunc <= 23) || bdosFunc == 30 ||    // FCB based functions
+                (bdosFunc >= 33 && bdosFunc <= 36) || bdosFunc == 40 ||
+                bdosFunc == 99 || bdosFunc == 100 || bdosFunc == 102 || bdosFunc == 103) {
+                _puts(" File = ");
+                for (i = 1; i < 12; ++i) {
+                    if (i == 9)
+                        _putcon('.');
+                    c = _RamRead(fcb + i) & 0x7F;
+                    _putcon(c);
+                }
+            }
+        }
+    #endif
+        _puts("\r\n");
+    }
+    if (errorMode < 0xFE) {
+        // Default error mode: terminate the program, as the BDOS does via a warm boot
+    #ifndef ABDOS
+        _RamWrite16(SCBaddr + SCB_CLPERR, 0xFFFD);
+    #endif
+        programRetCode = 0xFFFD;
+        Status = STATUS_RESTART;
+    }
+}
+#endif // ifdef CPM3
+
 // Prints out a BDOS error
 static void _error(uint8 error) {
+#ifdef CPM3
+    _error3(error, cDrive);
+#else
     _puts("\r\nBdos Err on ");
     _putcon('A' + cDrive);
     _puts(": ");
@@ -39,6 +104,7 @@ static void _error(uint8 error) {
     _puts("\r\n");
     cDrive = oDrive = _RamRead(DSKByte) & 0x0f;
     Status = STATUS_RESTART;
+#endif
 }
 
 // Selects the disk to be used by the next disk function
@@ -57,8 +123,12 @@ static int _SelectDisk(uint8 dr) {
         loginVector = loginVector | (1 << (disk[0] - 'A'));
         result = 0x00;
     } else {
+#ifdef CPM3
+        _error3(errSELECT, dr);
+#else
         cDrive = oDrive = dr;
         _error(errSELECT);
+#endif
     }
 
     return (result);
@@ -408,13 +478,7 @@ static uint16 _CloseFile(uint16 fcbaddr) {
                 result = 0x00;
 #endif // ifdef CPM3
             } else {
-#ifdef CPM3
-                /* CP/M3 should return a hardware error instead of invoking the
-                   host error handler. */
-                hwerr = errWRITEPROT;
-#else
                 _error(errWRITEPROT);
-#endif
             }
         } else {
             result = 0x00;
@@ -890,6 +954,76 @@ static void _SetUser(uint8 user) {
 static uint8 _MakeDisk(uint16 fcbaddr) {
     CPM_FCB *F = (CPM_FCB *)_RamSysAddr(fcbaddr);
     return (_sys_makedisk(F->dr));
+}
+
+// Returns the number of allocation blocks the files on the current drive (all
+// users) would take up on a CP/M disk. RunCPM keeps files on the host, so this
+// is worked out from the host file sizes.
+static uint16 _UsedBlocks(void) {
+    uint8 oCode = userCode;
+    uint32 used = 0;
+    uint8 i;
+    long size;
+
+    _RamWrite(tmpFCB, '?'); // all user areas
+    for (i = 1; i < 12; ++i)
+        _RamWrite(tmpFCB + i, '?');
+    for (i = 12; i < 36; ++i)
+        _RamWrite(tmpFCB + i, 0);
+    if (_SearchFirst(tmpFCB, FALSE) == 0x00) {
+        do {
+            userCode = currFindUser;
+            _FCBtoHostname(tmpFCB, &newname[0]);
+            userCode = oCode;
+            size = _sys_filesize(&newname[0]);
+            if (size > 0) {
+                uint32 recs = (size + BlkSZ - 1) / BlkSZ;
+                used += (recs + blockMask) >> blockShift;
+            }
+        } while (_SearchNext(tmpFCB, FALSE) == 0x00);
+    }
+    userCode = oCode;
+    if (used > (uint32)(numAllocBlocks - firstBlockAfterDir))
+        used = numAllocBlocks - firstBlockAfterDir;
+    return (uint16)used;
+}
+
+// Returns the number of free 128-byte records on the current drive
+static uint32 _FreeRecords(void) {
+    return ((uint32)(numAllocBlocks - firstBlockAfterDir - _UsedBlocks())) << blockShift;
+}
+
+// Builds the allocation vector of the current drive at ALVaddr: the directory
+// blocks and as many blocks as the host files would use are marked in use.
+static void _BuildALV(void) {
+#if ALVaddr
+    uint16 used = firstBlockAfterDir + _UsedBlocks();
+    uint16 i;
+    for (i = 0; i < 256; ++i)
+        _RamWrite(ALVaddr + i, 0x00);
+    for (i = 0; i < used; ++i)
+        _RamWrite(ALVaddr + (i >> 3), _RamRead(ALVaddr + (i >> 3)) | (0x80 >> (i & 7)));
+#endif
+}
+
+// Loads a file at the address in the FCB random record field (BDOS 59 without
+// the LOADER RSX). Returns 0 if loaded, 0FFh if not found, 0FEh if it does not fit.
+static uint8 _LoadOverlay(uint16 fcbaddr) {
+    uint16 addr = _RamRead16(fcbaddr + 33);
+    long size;
+
+    if (_SelectDisk(_RamRead(fcbaddr)))
+        return (0xFF);
+    _FCBtoHostname(fcbaddr, &filename[0]);
+    if (!filename[4])
+        return (0xFF);
+    size = _sys_filesize(&filename[0]);
+    if (size < 0)
+        return (0xFF);
+    if ((uint32)addr + size > (uint32)(_RamRead16(0x0006) & 0xFF00))
+        return (0xFE);
+    _RamLoad(&filename[0], addr, 0);
+    return (0x00);
 }
 
 // Checks if there's a temp submit file present

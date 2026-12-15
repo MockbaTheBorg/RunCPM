@@ -7,7 +7,7 @@
 static uint8 RAM[MEMSIZE]; // Definition of the emulated RAM
 
 uint8 *_RamSysAddr(uint16 address) {
-    if (address < CCPaddr) {
+    if (address < COMMONaddr) {
         return (&RAM[curBankBase + address]);
     } else {
         return (&RAM[address]);
@@ -15,7 +15,7 @@ uint8 *_RamSysAddr(uint16 address) {
 }
 
 uint8 _RamRead(uint16 address) {
-    if (address < CCPaddr) {
+    if (address < COMMONaddr) {
         return (RAM[curBankBase + address]);
     } else {
         return (RAM[address]);
@@ -23,7 +23,7 @@ uint8 _RamRead(uint16 address) {
 }
 
 uint16 _RamRead16(uint16 address) {
-    if (address < CCPaddr) {
+    if (address < COMMONaddr) {
         uint32 bankAddress = curBankBase + address;
 
         return (RAM[bankAddress] + (RAM[bankAddress + 1] << 8));
@@ -33,7 +33,7 @@ uint16 _RamRead16(uint16 address) {
 }
 
 void _RamWrite(uint16 address, uint8 value) {
-    if (address < CCPaddr) {
+    if (address < COMMONaddr) {
         RAM[curBankBase + address] = value;
     } else {
         RAM[address] = value;

@@ -100,6 +100,18 @@
     #define CCPaddr (BDOSjmppage - 0x0800)
 #endif
 //
+#ifdef CCP_DR3
+    // Digital Research CP/M 3 CCP. CCP.COM is loaded from A: user 0 at 0100h on
+    // every cold and warm boot, as a real CP/M 3 BIOS does. It brings its own
+    // LOADER RSX, which it places just below the BDOS.
+    #define CCPname "CCP-DR3"
+    #define CCPfile "CCP.COM"           // Looked for on A: user 0
+    #define VersionCCP 0x05
+    #define BatchFCB (tmpFCB + 48)      // Not used by the DR CP/M 3 CCP (it handles $$$.SUB itself)
+    #define CCPaddr 0x0100              // CCP.COM runs in the TPA
+    #define COMMONaddr 0xC000           // Common memory base for banked builds (RSXs must live above it)
+#endif
+//
 #ifndef CCPname
     #error No CCP defined, use 'make <platform> CCP=<CCP_NAME> build' to define one of the available CCPs
 #endif
@@ -108,6 +120,17 @@
     #ifdef ABDOS
         #error Internal CCP does not support ABDOS
     #endif
+#endif
+#ifdef CCP_DR3
+    #ifndef CPM3
+        #error CCP_DR3 requires CPM3
+    #endif
+    #ifdef ABDOS
+        #error CCP_DR3 does not support ABDOS
+    #endif
+#endif
+#ifndef COMMONaddr
+    #define COMMONaddr CCPaddr // Addresses below this are banked, above are common
 #endif
 
 #define STR_HELPER(x) #x
@@ -251,12 +274,20 @@ static uint8 RAM[MEMSIZE];
 #define BIOSpage (BIOSjmppage + 256)
 
 // BDOS Pages (depends on TPASIZE for external CCPs)
-#if defined CCP_INTERNAL
-    #define BDOSjmppage (BIOSjmppage - 256)
+// ALVaddr is a 256 byte page holding the allocation vector returned by BDOS 27,
+// built from the host files each time it is asked for. 0 = no room for it.
+#if defined CCP_INTERNAL || defined CCP_DR3
+    #define ALVaddr (BIOSjmppage - 256)
+    #define BDOSjmppage (BIOSjmppage - 512)
     #define BDOSpage (BDOSjmppage + 16)
 #else
-    #define BDOSjmppage (TPASIZE * 1024) - 1024
+    #define BDOSjmppage ((TPASIZE * 1024) - 1024)
     #define BDOSpage (BDOSjmppage + 256)
+    #if TPASIZE < 64
+        #define ALVaddr (BDOSjmppage + 512)
+    #else
+        #define ALVaddr 0
+    #endif
 #endif
 
 #define DPBaddr (BIOSpage + 128) // Address of the Disk Parameter Block (Hardcoded in BIOS)
@@ -266,8 +297,15 @@ static uint8 RAM[MEMSIZE];
     #define SCBaddr (BDOSpage + 480) // Address of the System Control Block
     #define tmpFCB (BDOSpage + 444)  // Address of the temporary FCB
 #else
-    #define SCBaddr (BDOSpage + 3) // Address of the System Control Block
-    #define tmpFCB (BDOSpage + 16) // Address of the temporary FCB
+    // The System Control Block occupies the last 100 bytes (offset 9Ch-FFh) of
+    // the BDOS entry page, exactly as in a real CP/M 3 resident BDOS. The DR
+    // CCP and LOADER rely on this: they take the SCB page from the SCB address
+    // and address fields by their page offset. Offset 98h of the same page
+    // holds the real BDOS entry point, which the CCP compares with the word at
+    // 0006h to find out whether its LOADER RSX is already in memory.
+    #define SCBpage BDOSjmppage
+    #define SCBaddr (SCBpage + 0x9C) // Address of the System Control Block
+    #define tmpFCB (BDOSpage + 16)   // Address of the temporary FCB
 #endif
 
 /* Definition of global variables */
@@ -293,6 +331,73 @@ static uint8 extentsPerDirEntry;  // # of logical (16K) extents in a directory e
 #define logicalExtentBytes (16 * 1024UL)
 static uint16 physicalExtentBytes; // # bytes described by 1 directory entry
 static uint16 cpuDelayInstructions = CPU_SPEED;
+
+/* Offsets of the System Control Block fields (see _SCBinit) */
+enum eSCBOffset {
+    SCB_VERSION = 0x05,  // BDOS version number
+    SCB_CLPERR = 0x10,   // Program return code (word)
+    SCB_CCPDRV = 0x13,   // CCP default drive
+    SCB_CCPUSR = 0x14,   // CCP default user
+    SCB_CCPFLG1 = 0x17,  // CCP flags 1 (80h = chain, 40h = chain keeps drive/user)
+    SCB_CCPFLG3 = 0x19,  // CCP flags 3 (02h = cold boot already done)
+    SCB_CONWIDTH = 0x1A, // Console width (columns - 1)
+    SCB_COLUMN = 0x1B,   // Console column
+    SCB_CONPAGE = 0x1C,  // Console page length (lines)
+    SCB_CIVEC = 0x22,    // CONIN redirection vector (word)
+    SCB_COVEC = 0x24,    // CONOUT redirection vector (word)
+    SCB_AIVEC = 0x26,    // AUXIN redirection vector (word)
+    SCB_AOVEC = 0x28,    // AUXOUT redirection vector (word)
+    SCB_LOVEC = 0x2A,    // LIST redirection vector (word)
+    SCB_PGMODE = 0x2C,   // Page mode (0 = on, 0FFh = off)
+    SCB_PGDEFAULT = 0x2D,// Page mode default
+    SCB_CONMODE = 0x33,  // Console mode (word)
+    SCB_OUTDELIM = 0x37, // Function 9 output delimiter
+    SCB_SCBBASE = 0x3A,  // Address of the SCB (word)
+    SCB_DMA = 0x3C,      // Current DMA address (word)
+    SCB_DRIVE = 0x3E,    // Current disk
+    SCB_INFO = 0x3F,     // BDOS "INFO" (DE of the current call) (word)
+    SCB_RESEL = 0x41,    // FCB flag
+    SCB_FX = 0x43,       // Current BDOS function number
+    SCB_USER = 0x44,     // Current user number
+    SCB_MULTICNT = 0x4A, // Multi-sector count
+    SCB_ERRMODE = 0x4B,  // BDOS error mode
+    SCB_DRVCHAIN = 0x4C, // Drive search chain (4 bytes)
+    SCB_TEMPDRV = 0x50,  // Temporary file drive (0 = default, 1 = A:)
+    SCB_ERRDRV = 0x51,   // Drive of the last BDOS error
+    SCB_BDOSFLGS = 0x57, // BDOS flags (80h = long error messages)
+    SCB_DATE = 0x58,     // Date: days since 1978-01-01 (word)
+    SCB_HOUR = 0x5A,     // Hour (BCD)
+    SCB_MIN = 0x5B,      // Minute (BCD)
+    SCB_SEC = 0x5C,      // Second (BCD)
+    SCB_COMBASE = 0x5D,  // Common memory base (word, 0 = non banked)
+    SCB_ERRJMP = 0x5F,   // JP to the BDOS error routine (3 bytes)
+    SCB_MXTPA = 0x62     // Top of the TPA: the address placed at 0006h (word)
+};
+#define SCB_SIZE 100
+
+/* Difference (in seconds) between the host clock and the clock set via
+   BDOS 104 (T_SET). Lets a set time round-trip through BDOS 105 (T_GET). */
+static long clockOffset = 0;
+
+/* Program return code, get/set via BDOS 108 (P_CODE). */
+static uint16 programRetCode = 0;
+
+/* Console mode word, get/set via BDOS 109 (C_MODE). RunCPM's console layer is
+   already raw (no ^S pause, no tab expansion, no ^C termination, no ^P echo),
+   so most "disable" bits are effectively always on. Bits 8-9 are honored by
+   function 11 (Get console status). */
+static uint16 consoleMode = 0;
+
+/* BDOS error mode, set via BDOS 45 (F_ERRMODE). 0FFh = return errors silently,
+   0FEh = print and return, anything else = print and terminate (CP/M 3). */
+static uint8 errorMode = 0;
+
+/* CP/M 3 extended error code of the current BDOS call (returned in H with
+   A = 0FFh), or 0 if none. Set by _error() under CP/M 3. */
+static uint8 bdosHwErr = 0;
+
+/* Current BDOS function number, for the CP/M 3 error message */
+static uint8 bdosFunc = 0;
 
 // Output delimiter used by BDOS C_WRITESTR (default '$')
 static uint8 outputDelimiter = 0x24;
