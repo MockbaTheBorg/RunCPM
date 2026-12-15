@@ -585,7 +585,9 @@ static uint16 _daysSince1978(struct tm *lt) {
     day.tm_min = 0;
     day.tm_sec = 0;
     day.tm_isdst = -1;
-    return (uint16)((mktime(&day) - mktime(&base)) / 86400 + 1);
+    long days = (long)((mktime(&day) - mktime(&base)) / 86400 + 1);
+    // Boards without a real time clock start in 1970: report 1978-01-01 then
+    return (uint16)(days < 1 ? 1 : (days > 65535 ? 65535 : days));
 }
 
 /* Writes a CP/M 3 date stamp (day count word, BCD hour, BCD minute) for the

@@ -47,8 +47,10 @@
 // #define ABDOS				// Based on work by Pavel Zampach (https://www.chstercius.cz/runcpm/)
 //  This requires ABDOS.SYS to be present on A: user 0 - see 'abdos' folder under 'tools'
 
-#if defined(_MSC_VER) || defined(ARDUINO)  // Visual Studio/Arduino IDE need a default CCP defined to compile as there's no Makefile
+#if (defined(_MSC_VER) || defined(ARDUINO)) && !defined(CCP_DR) && !defined(CCP_CCPZ) && !defined(CCP_ZCPR2) && \
+    !defined(CCP_ZCPR3) && !defined(CCP_Z80) && !defined(CCP_DR3) // Visual Studio/Arduino IDE need a default CCP defined to compile as there's no Makefile
     #define CCP_INTERNAL
+// #define CCP_DR3          // Digital Research CP/M 3 CCP.COM (requires CPM3)
 // #define CCP_DR
 // #define CCP_CCPZ
 // #define CCP_ZCPR2

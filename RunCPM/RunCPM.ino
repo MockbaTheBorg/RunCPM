@@ -81,7 +81,7 @@ void setup(void) {
 #endif
 
   _clrscr();
-  _puts("CP/M 2.2 Emulator v" VERSION " by Marcelo Dantas\r\n");
+  _puts("CP/M Emulator v" VERSION " by Marcelo Dantas\r\n");
   _puts("Arduino read/write support by Krzysztof Klis\r\n");
   _puts("      Built " __DATE__ " - " __TIME__ "\r\n");
   _puts("--------------------------------------------\r\n");
@@ -107,16 +107,35 @@ void setup(void) {
 #endif
   _puts("Initializing SD card.\r\n");
   if (SD.begin(SDINIT)) {
+#ifdef CCP_DR3
+    uint8 ccpPath[16] = {'A', FOLDERCHAR, '0', FOLDERCHAR, 0};
+    strcat((char *)ccpPath, CCPfile);
+    if (SD.exists((char *)ccpPath)) {
+#else
     if (VersionCCP >= 0x10 || SD.exists(CCPname)) {
+#endif
 #ifdef ABDOS
       _PatchBIOS();
 #endif
       while (true) {
-        _puts(CCPHEAD);
+#ifdef CCP_DR3
+        if (Status != STATUS_RESTART) // Like CP/M 3, only show the header on a cold boot
+#endif
+          _puts(CCPHEAD);
         _PatchCPM();
 	Status = STATUS_RUNNING;
 #ifdef CCP_INTERNAL
         _ccp();
+#elif defined(CCP_DR3)
+        // As a CP/M 3 BIOS does on every boot: load CCP.COM from A: user 0 at 0100h
+        if (!_RamLoad(ccpPath, CCPaddr, 0)) {
+          _puts("Unable to load A:" CCPfile ".\r\nCPU halted.\r\n");
+          break;
+        }
+        Z80reset();
+        SET_LOW_REGISTER(BC, _RamRead(DSKByte));
+        PC = CCPaddr;
+        Z80run(cpuDelayInstructions);
 #else
         if (!_RamLoad((uint8 *)CCPname, CCPaddr ,0)) {
           _puts("Unable to load the CCP.\r\nCPU halted.\r\n");

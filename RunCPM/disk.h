@@ -500,6 +500,15 @@ static uint8 _MakeFile(uint16 fcbaddr) {
             _FCBtoHostname(fcbaddr, &filename[0]);
             if (!filename[4])
                 return (result); // Invalid filename
+#ifdef NOHIGHUSER
+            if (userCode < 16)
+#endif
+            { // The user area folder may not exist yet on the target drive
+                uint8 oDrv = cDrive;
+                cDrive = filename[0] - 'A';
+                _MakeUserDir();
+                cDrive = oDrv;
+            }
             if (_sys_makefile(&filename[0])) {
                 F->ex = 0x00; // Makefile also initializes the FCB (file becomes "open")
                 F->s1 = 0x00;
@@ -983,8 +992,11 @@ static uint16 _UsedBlocks(void) {
         } while (_SearchNext(tmpFCB, FALSE) == 0x00);
     }
     userCode = oCode;
-    if (used > (uint32)(numAllocBlocks - firstBlockAfterDir))
-        used = numAllocBlocks - firstBlockAfterDir;
+    // A host folder can hold more than the drive size the DPB describes. Never
+    // report such a drive as more than 3/4 full, so programs that check the
+    // free space before writing keep working.
+    if (used > (uint32)(numAllocBlocks - firstBlockAfterDir) * 3 / 4)
+        used = (uint32)(numAllocBlocks - firstBlockAfterDir) * 3 / 4;
     return (uint16)used;
 }
 
