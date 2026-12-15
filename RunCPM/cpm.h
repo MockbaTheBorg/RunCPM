@@ -182,6 +182,9 @@ static void _PatchBIOS(void) {
 #ifndef ABDOS
 static void _SCBinit(void);
 static void _SCBexport(void);
+    #ifdef CPM3
+static void _CHRTBLinit(void);
+    #endif
 #endif
 
 static void _PatchCPM(void) {
@@ -205,6 +208,9 @@ static void _PatchCPM(void) {
 #ifndef ABDOS
     if (Status != STATUS_RESTART)
         _SCBinit(); // Cold boot: build the System Control Block
+    #ifdef CPM3
+    _CHRTBLinit();
+    #endif
     #ifdef CPM3
     // As the CP/M 3 BIOS does on every boot, take the BDOS entry from the SCB
     // top of TPA (@MXTPA), so resident system extensions (RSXs) stay chained in.
@@ -653,9 +659,9 @@ static void _SCBinit(void) {
     _RamWrite(SCBaddr + SCB_CONPAGE, 24);
     _RamWrite16(SCBaddr + SCB_CIVEC, 0x8000); // All devices redirected to device 0 (CRT)
     _RamWrite16(SCBaddr + SCB_COVEC, 0x8000);
-    _RamWrite16(SCBaddr + SCB_AIVEC, 0x4000); // Device 1 (AUX)
-    _RamWrite16(SCBaddr + SCB_AOVEC, 0x4000);
-    _RamWrite16(SCBaddr + SCB_LOVEC, 0x2000); // Device 2 (LPT)
+    _RamWrite16(SCBaddr + SCB_AIVEC, 0x2000); // Device 2 (AUX)
+    _RamWrite16(SCBaddr + SCB_AOVEC, 0x2000);
+    _RamWrite16(SCBaddr + SCB_LOVEC, 0x4000); // Device 1 (LPT)
     _RamWrite(SCBaddr + SCB_PGMODE, 0xFF);    // Page mode off: RunCPM consoles scroll
     _RamWrite(SCBaddr + SCB_PGDEFAULT, 0xFF);
     _RamWrite(SCBaddr + SCB_OUTDELIM, '$');
@@ -730,6 +736,70 @@ static void _SCBexport(void) {
     #define _SCBexport()
 #endif // ifndef ABDOS
 
+/* LST: and PUN: (AUX:) output, to the lst.txt and pun.txt files */
+static void _lstout(uint8 c) {
+#ifdef USE_LST
+    if (!lst_open) {
+        lst_dev = _sys_fopen_w((uint8 *)lst_file);
+        lst_open = TRUE;
+    }
+    if (lst_dev)
+        _sys_fputc(c, lst_dev);
+#endif
+}
+
+static void _punout(uint8 c) {
+#ifdef USE_PUN
+    if (!pun_open) {
+        pun_dev = _sys_fopen_w((uint8 *)pun_file);
+        pun_open = TRUE;
+    }
+    if (pun_dev)
+        _sys_fputc(c, pun_dev);
+#endif
+}
+
+#if defined(CPM3) && !defined(ABDOS)
+/*
+   CP/M 3 character devices. The BIOS character device table (BIOS 20) lists
+   them, and the SCB redirection vectors (set by DEVICE.COM) say which devices
+   the logical CONOUT:, AUXOUT: and LST: devices go to: bit 15 = device 0.
+   Device 0 is the RunCPM console, 1 is LST: (lst.txt) and 2 is AUX: (pun.txt).
+ */
+    #define CHRTBLaddr (BIOSjmppage + 0x70) // free space after the BIOS jump table
+
+static void _CHRTBLinit(void) {
+    static const char names[] = "CRT   LPT   AUX   ";
+    static const uint8 modes[] = {0x03, 0x02, 0x03}; // in/out, out, in/out
+    uint8 i, j;
+    for (i = 0; i < 3; ++i) {
+        for (j = 0; j < 6; ++j)
+            _RamWrite(CHRTBLaddr + i * 8 + j, names[i * 6 + j]);
+        _RamWrite(CHRTBLaddr + i * 8 + 6, modes[i]);
+        _RamWrite(CHRTBLaddr + i * 8 + 7, 0); // no baud rate
+    }
+    _RamWrite(CHRTBLaddr + 24, 0); // end of table
+}
+
+/* Sends a character to every device selected in a redirection vector */
+static void _devout(uint16 scbVector, uint8 c) {
+    uint16 v = _RamRead16(SCBaddr + scbVector);
+    if (v & 0x8000)
+        _putcon(c);
+    if (v & 0x4000)
+        _lstout(c);
+    if (v & 0x2000)
+        _punout(c);
+}
+    #define _conout(c) _devout(SCB_COVEC, (c))
+    #define _listout(c) _devout(SCB_LOVEC, (c))
+    #define _auxout(c) _devout(SCB_AOVEC, (c))
+#else
+    #define _conout(c) _putcon(c)
+    #define _listout(c) _lstout(c)
+    #define _auxout(c) _punout(c)
+#endif
+
 void _Bios(void) {
     uint8 ch = LOW_REGISTER(PCX);
     uint8 disk[2] = {'A', 0};
@@ -760,13 +830,15 @@ void _Bios(void) {
         break;
     }
     case B_CONOUT: { // 4 - Console output
-        _putcon(LOW_REGISTER(BC));
+        _conout(LOW_REGISTER(BC));
         break;
     }
     case B_LIST: { // 5 - List output
+        _listout(LOW_REGISTER(BC));
         break;
     }
     case B_AUXOUT: { // 6 - Aux/Punch output
+        _auxout(LOW_REGISTER(BC));
         break;
     }
     case B_READER: { // 7 - Reader input (returns 0x1a = device not implemented)
@@ -823,7 +895,11 @@ void _Bios(void) {
         break;
     }
     case B_DEVTBL: { // 20 - Return the address of the devices table, or 0 if not implemented
+#if defined(CPM3) && !defined(ABDOS)
+        HL = CHRTBLaddr;
+#else
         HL = 0x0000;
+#endif
         break;
     }
     case B_DEVINI: { // 21 - Reinitialise character device number C
@@ -1050,7 +1126,7 @@ void _Bdos(void) {
        Sends the char in E to the console
      */
     case C_WRITE: {
-        _putcon(LOW_REGISTER(DE));
+        _conout(LOW_REGISTER(DE));
         break;
     }
 
@@ -1067,15 +1143,7 @@ void _Bdos(void) {
        C = 4 : Auxiliary (Punch) output
      */
     case A_WRITE: {
-    #ifdef USE_PUN
-        if (!pun_open) {
-            pun_dev = _sys_fopen_w((uint8 *)pun_file);
-            pun_open = TRUE;
-        }
-        if (pun_dev) {
-            _sys_fputc(LOW_REGISTER(DE), pun_dev);
-        }
-    #endif // ifdef USE_PUN
+        _auxout(LOW_REGISTER(DE));
         break;
     }
 
@@ -1083,14 +1151,7 @@ void _Bdos(void) {
        C = 5 : Printer output
      */
     case L_WRITE: {
-    #ifdef USE_LST
-        if (!lst_open) {
-            lst_dev = _sys_fopen_w((uint8 *)lst_file);
-            lst_open = TRUE;
-        }
-        if (lst_dev)
-            _sys_fputc(LOW_REGISTER(DE), lst_dev);
-    #endif // ifdef USE_LST
+        _listout(LOW_REGISTER(DE));
         break;
     }
 
@@ -1125,7 +1186,7 @@ void _Bdos(void) {
     #endif // ifdef CPM3
         } else {
             // E = char : Outputs char (write)
-            _putcon(e);
+            _conout(e);
         }
         break;
     }
@@ -1173,7 +1234,7 @@ void _Bdos(void) {
     case C_WRITESTR: {
         uint8 delim = outputDelimiter;
         while ((ch = _RamRead(DE++)) != delim)
-            _putcon(ch);
+            _conout(ch);
         break;
     }
 
@@ -2253,7 +2314,7 @@ void _Bdos(void) {
         uint16 addr = _RamRead16(DE);
         uint16 len = _RamRead16(DE + 2);
         while (len--)
-            _putcon(_RamRead(addr++));
+            _conout(_RamRead(addr++));
         break;
     }
 
@@ -2263,17 +2324,10 @@ void _Bdos(void) {
        Returns: None
      */
     case L_WRITEBLK: {
-#ifdef USE_LST
         uint16 addr = _RamRead16(DE);
         uint16 len = _RamRead16(DE + 2);
-        if (!lst_open) {
-            lst_dev = _sys_fopen_w((uint8 *)lst_file);
-            lst_open = TRUE;
-        }
-        if (lst_dev)
-            while (len--)
-                _sys_fputc(_RamRead(addr++), lst_dev);
-#endif
+        while (len--)
+            _listout(_RamRead(addr++));
         break;
     }
 
