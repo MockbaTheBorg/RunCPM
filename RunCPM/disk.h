@@ -1018,6 +1018,7 @@ static void _BuildALV(void) {
 #endif
 }
 
+#ifdef CPM3
 // Loads a file at the address in the FCB random record field (BDOS 59 without
 // the LOADER RSX). Returns 0 if loaded, 0FFh if not found, 0FEh if it does not fit.
 static uint8 _LoadOverlay(uint16 fcbaddr) {
@@ -1037,6 +1038,7 @@ static uint8 _LoadOverlay(uint16 fcbaddr) {
     _RamLoad(&filename[0], addr, 0);
     return (0x00);
 }
+#endif
 
 // Checks if there's a temp submit file present
 static uint8 _CheckSUB(void) {

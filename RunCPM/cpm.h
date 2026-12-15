@@ -590,6 +590,7 @@ static uint16 _daysSince1978(struct tm *lt) {
     return (uint16)(days < 1 ? 1 : (days > 65535 ? 65535 : days));
 }
 
+#ifdef CPM3
 /* Writes a CP/M 3 date stamp (day count word, BCD hour, BCD minute) for the
    host time t at addr */
 static void _putStamp(uint16 addr, time_t t) {
@@ -598,6 +599,7 @@ static void _putStamp(uint16 addr, time_t t) {
     _RamWrite(addr + 2, DEC2BCD(lt.tm_hour));
     _RamWrite(addr + 3, DEC2BCD(lt.tm_min));
 }
+#endif
 
 /* Reads the emulated clock as a CP/M 3 date: day count and BCD hour/min/sec */
 static void _clockGet(uint16 *days, uint8 *hour, uint8 *mins, uint8 *secs) {
