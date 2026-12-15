@@ -1335,7 +1335,17 @@ void _Bdos(void) {
        Doesn't return. Reloads CP/M
      */
     case P_TERMCPM: {
+#ifdef CPM3
+        // As on CP/M 3, return to 0000h: the warm boot then goes through the
+        // BIOS jump table, where a RSX (SAVE) may have hooked it
+    #ifdef INT_HANDOFF
+        _RamWrite16(SP + 2, 0x0000); // above the return address pushed by RST 10h
+    #else
+        _RamWrite16(SP, 0x0000);
+    #endif
+#else
         Status = STATUS_RESTART; // Same as call to "BOOT"
+#endif
         break;
     }
 
