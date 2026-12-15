@@ -61,7 +61,7 @@
 #ifdef CCP_INTERNAL
     #define CCPname "CCP-INTERNAL v3.3" // Will use the CCP from ccp.h
     #define VersionCCP 0x33             // 0x10 and above reserved for Internal CCP
-    #define BatchFCB (tmpFCB + 48)
+    #define BatchFCB (tmpFCB + 36)
     #define CCPaddr BDOSjmppage // Internal CCP has size 0
 #endif
 //
@@ -107,7 +107,7 @@
     #define CCPname "CCP-DR3"
     #define CCPfile "CCP.COM"           // Looked for on A: user 0
     #define VersionCCP 0x05
-    #define BatchFCB (tmpFCB + 48)      // Not used by the DR CP/M 3 CCP (it handles $$$.SUB itself)
+    #define BatchFCB (tmpFCB + 36)      // Not used by the DR CP/M 3 CCP (it handles $$$.SUB itself)
     #define CCPaddr 0x0100              // CCP.COM runs in the TPA
     #define COMMONaddr 0xC000           // Common memory base for banked builds (RSXs must live above it)
 #endif
@@ -305,7 +305,13 @@ static uint8 RAM[MEMSIZE];
     // 0006h to find out whether its LOADER RSX is already in memory.
     #define SCBpage BDOSjmppage
     #define SCBaddr (SCBpage + 0x9C) // Address of the System Control Block
-    #define tmpFCB (BDOSpage + 16)   // Address of the temporary FCB
+    #if defined CCP_INTERNAL || defined CCP_DR3
+        // BDOS page: 00h serial, 06h JP, 10h BDOS entry, 13h tmpFCB, 37h BatchFCB,
+        // 5Bh CmdFCB and 7Fh trampoline (internal CCP), 90h-FFh SCB area
+        #define tmpFCB (BDOSpage + 3) // Address of the temporary FCB
+    #else
+        #define tmpFCB (BDOSpage + 16) // Address of the temporary FCB
+    #endif
 #endif
 
 /* Definition of global variables */
