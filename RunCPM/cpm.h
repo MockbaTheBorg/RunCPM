@@ -588,6 +588,15 @@ static uint16 _daysSince1978(struct tm *lt) {
     return (uint16)((mktime(&day) - mktime(&base)) / 86400 + 1);
 }
 
+/* Writes a CP/M 3 date stamp (day count word, BCD hour, BCD minute) for the
+   host time t at addr */
+static void _putStamp(uint16 addr, time_t t) {
+    struct tm lt = *localtime(&t);
+    _RamWrite16(addr, _daysSince1978(&lt));
+    _RamWrite(addr + 2, DEC2BCD(lt.tm_hour));
+    _RamWrite(addr + 3, DEC2BCD(lt.tm_min));
+}
+
 /* Reads the emulated clock as a CP/M 3 date: day count and BCD hour/min/sec */
 static void _clockGet(uint16 *days, uint8 *hour, uint8 *mins, uint8 *secs) {
     time_t now = time(NULL) + clockOffset;
@@ -984,6 +993,104 @@ void _Bios(void) {
     _logBiosOut(ch);
 #endif
 } // _Bios
+
+#define DIRLABEL_DATA 0x31 // Directory label data: label exists, create and update stamps on
+
+#ifdef CPM3
+/*
+   Directory records as a time stamped CP/M 3 disk returns them.
+
+   Search first/next return a 128 byte directory record in the DMA buffer
+   and A = the index (0-3) of the matching entry in it. On a disk with date
+   stamps (initialized by INITDIR) the 4th entry of each record is a SFCB
+   (type 21h) holding the stamps of the other three, and the disk has a
+   directory label (type 20h) saying which stamps are kept. RunCPM returns
+   the matching entry at index 0, empty entries at 1 and 2 and a SFCB with
+   the host file time at 3. A search with '?' as drive (all entries, as DIR
+   and SHOW do it) also returns the directory label first.
+ */
+static uint8 dirLabelState = 0; // 1 = a file entry is held back, 2 = no files after the label
+static uint8 dirHeld[128];
+
+/* Completes the directory record in the DMA buffer for the entry found at index 0 */
+static void _dirRecord(uint8 user) {
+    uint8 i, oCode = userCode;
+    unsigned long mt;
+    for (i = 32; i < 96; ++i)
+        _RamWrite(dmaAddr + i, 0xE5); // entries 1 and 2: empty
+    _RamWrite(dmaAddr + 96, 0x21);    // entry 3: SFCB
+    for (i = 97; i < 128; ++i)
+        _RamWrite(dmaAddr + i, 0x00);
+    userCode = user;
+    _FCBtoHostname(tmpFCB, &newname[0]);
+    userCode = oCode;
+    mt = _sys_filemtime(&newname[0]);
+    if (mt) {
+        _putStamp(dmaAddr + 97, (time_t)mt);  // create stamp
+        _putStamp(dmaAddr + 101, (time_t)mt); // update stamp
+    }
+}
+
+/* Writes the directory label record into the DMA buffer */
+static void _dirLabelRecord(void) {
+    static const char name[] = "RUNCPM     ";
+    uint8 i;
+    _RamWrite(dmaAddr, 0x20);
+    for (i = 0; i < 11; ++i)
+        _RamWrite(dmaAddr + 1 + i, name[i]);
+    _RamWrite(dmaAddr + 12, DIRLABEL_DATA);
+    for (i = 13; i < 32; ++i)
+        _RamWrite(dmaAddr + i, 0x00);
+    _putStamp(dmaAddr + 24, time(NULL) + clockOffset);
+    _putStamp(dmaAddr + 28, time(NULL) + clockOffset);
+    for (i = 32; i < 96; ++i)
+        _RamWrite(dmaAddr + i, 0xE5);
+    _RamWrite(dmaAddr + 96, 0x21);
+    for (i = 97; i < 128; ++i)
+        _RamWrite(dmaAddr + i, 0x00);
+}
+
+static uint8 _BdosSearchFirst(uint16 fcbaddr) {
+    uint8 i, all = (_RamRead(fcbaddr) == '?'); // '?' drive: every directory entry, label included
+    uint8 result;
+    dirLabelState = 0;
+    result = _SearchFirst(fcbaddr, TRUE);
+    if (Status == STATUS_RESTART || bdosHwErr)
+        return result;
+    if (result == 0x00)
+        _dirRecord(allUsers ? currFindUser : userCode);
+    if (all) { // hold the first file back, return the label first
+        if (result == 0x00) {
+            for (i = 0; i < 128; ++i)
+                dirHeld[i] = _RamRead(dmaAddr + i);
+            dirLabelState = 1;
+        } else {
+            dirLabelState = 2;
+        }
+        _dirLabelRecord();
+        result = 0x00;
+    }
+    return result;
+}
+
+static uint8 _BdosSearchNext(uint16 fcbaddr) {
+    uint8 i, result;
+    if (dirLabelState == 1) {
+        for (i = 0; i < 128; ++i)
+            _RamWrite(dmaAddr + i, dirHeld[i]);
+        dirLabelState = 0;
+        return 0x00;
+    }
+    if (dirLabelState == 2) {
+        dirLabelState = 0;
+        return 0xFF;
+    }
+    result = _SearchNext(fcbaddr, TRUE);
+    if (result == 0x00)
+        _dirRecord(allUsers ? currFindUser : userCode);
+    return result;
+}
+#endif // ifdef CPM3
 
 /*
    Filename parser of BDOS 152, a C rendering of PARSE 3.0b (CPMBDOS1.ASM).
@@ -1613,7 +1720,11 @@ void _Bdos(void) {
        C = 17 (11h) : Search for first
      */
     case F_SFIRST: {
+#ifdef CPM3
+        HL = _BdosSearchFirst(DE);
+#else
         HL = _SearchFirst(DE, TRUE); // TRUE = Creates a fake dir entry when finding the file
+#endif
         break;
     }
 
@@ -1621,7 +1732,11 @@ void _Bdos(void) {
        C = 18 (12h) : Search for next
      */
     case F_SNEXT: {
+#ifdef CPM3
+        HL = _BdosSearchNext(DE);
+#else
         HL = _SearchNext(DE, TRUE); // TRUE = Creates a fake dir entry when finding the file
+#endif
         break;
     }
 
@@ -1866,7 +1981,7 @@ void _Bdos(void) {
 #ifdef CPM3
         {
             uint8 e = LOW_REGISTER(DE);
-            if ((e >= 1) && (e <= 127)) {
+            if ((e >= 1) && (e <= 128)) { // The CP/M 3 BDOS accepts 1 to 128
                 multiRecordCount = e;
                 HL = 0x0000; /* A = 0 => OK */
             } else {
@@ -2115,7 +2230,7 @@ void _Bdos(void) {
     case DRV_GETLABEL: {
         uint8 oldDrive = cDrive;
         if (!_SelectDisk(LOW_REGISTER(DE) + 1))
-            HL = 0x0000; // No directory label
+            HL = DIRLABEL_DATA; // RunCPM drives report a label with create/update stamps
         cDrive = oldDrive;
         break;
     }
@@ -2139,40 +2254,11 @@ void _Bdos(void) {
         _FCBtoHostname(DE, &filename[0]);
         unsigned long mt = _sys_filemtime(&filename[0]);
         if (mt) {
-            time_t ft = (time_t)mt;
-            struct tm lt = *localtime(&ft);
-            struct tm base, fday;
-            time_t baseNoon, fNoon;
-            uint16 days;
-            uint8 bh = DEC2BCD(lt.tm_hour);
-            uint8 bm = DEC2BCD(lt.tm_min);
-            // Whole days between the file day (noon) and 1978-01-01 (noon)
-            memset(&base, 0, sizeof(base));
-            base.tm_year = 78;
-            base.tm_mon = 0;
-            base.tm_mday = 1;
-            base.tm_hour = 12;
-            base.tm_isdst = -1;
-            baseNoon = mktime(&base);
-            fday = lt;
-            fday.tm_hour = 12;
-            fday.tm_min = 0;
-            fday.tm_sec = 0;
-            fday.tm_isdst = -1;
-            fNoon = mktime(&fday);
-            days = (uint16)((fNoon - baseNoon) / 86400 + 1);
-            // Create/access stamp (host only exposes one timestamp, reuse it)
-            _RamWrite(DE + 24, days & 0xff);
-            _RamWrite(DE + 25, (days >> 8) & 0xff);
-            _RamWrite(DE + 26, bh);
-            _RamWrite(DE + 27, bm);
-            // Update stamp
-            _RamWrite(DE + 28, days & 0xff);
-            _RamWrite(DE + 29, (days >> 8) & 0xff);
-            _RamWrite(DE + 30, bh);
-            _RamWrite(DE + 31, bm);
-            // Password mode (none supported)
-            _RamWrite(DE + 12, 0x00);
+            // The host only keeps one time stamp: it is reported as both the
+            // create/access stamp (FCB+24) and the update stamp (FCB+28)
+            _putStamp(DE + 24, (time_t)mt);
+            _putStamp(DE + 28, (time_t)mt);
+            _RamWrite(DE + 12, 0x00); // Password mode (none supported)
             // Read-only attribute lives in t1' (high bit of the first type byte)
             if (_sys_isreadonly(&filename[0]))
                 _RamWrite(DE + 9, _RamRead(DE + 9) | 0x80);
