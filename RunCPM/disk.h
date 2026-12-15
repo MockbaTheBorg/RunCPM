@@ -536,7 +536,7 @@ static uint8 _SearchFirst(uint16 fcbaddr, uint8 isdir) {
         if (!filename[4])
             return (result); // Invalid filename
         allUsers = F->dr == '?';
-        allExtents = F->ex == '?';
+        allExtents = allUsers || F->ex == '?'; // a '?' drive returns every entry, as the BDOS does
         if (allUsers) {
             result = _findfirstallusers(isdir);
         } else {

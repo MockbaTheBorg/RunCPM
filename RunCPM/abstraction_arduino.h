@@ -360,7 +360,12 @@ uint8 _findnext(uint8 isdir) {
         result = 0;
     } else {
         while (f = userdir.openNextFile()) {
-            f.getName((char *)&findNextDirName[0], 13);
+            // getName gives an empty name when it does not fit 8.3 (12 characters);
+            // such host files cannot be reached from CP/M, so skip them
+            if (!f.getName((char *)&findNextDirName[0], 13) || !findNextDirName[0]) {
+                f.close();
+                continue;
+            }
             isfile = !f.isDirectory();
             bytes = f.size();
             f.dirEntry(&fileDirEntry);
