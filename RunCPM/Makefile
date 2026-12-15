@@ -15,7 +15,7 @@ CPU ?= cpu1
 export CPU
 
 PLATS = macosx mingw msys2 posix tdm runvt runvtwin win
-CCPS = INTERNAL DR CCPZ ZCPR2 ZCPR3 Z80
+CCPS = INTERNAL DR CCPZ ZCPR2 ZCPR3 Z80 DR3
 CPUS = cpu1 cpu2 cpu3 cpu4
 
 all:	none
@@ -48,6 +48,7 @@ none:
 	@echo "Valid CPUs are: $(CPUS)"
 	@echo "----------------------------------------------------------------"
 	@echo "To enable CP/M 3.0 support, define CPM3=1 when invoking make, e.g. 'make posix CPM3=1 build'."
+	@echo "To boot the Digital Research CP/M 3 CCP.COM from A: user 0, add CCP=DR3, e.g. 'make posix CCP=DR3 CPM3=1 build'."
 	@echo "----------------------------------------------------------------"
 	@echo "To set number of memory banks, define BANKS when invoking make, e.g. 'make posix BANKS=2 build'."
 

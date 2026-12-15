@@ -107,6 +107,7 @@ The default choice for CCP is the internal one in RunCPM. To use a different CCP
 > //#define CCP\_ZCPR2<br> 
 > //#define CCP\_ZCPR3<br> 
 > //#define CCP\_Z80<br>
+> //#define CCP\_DR3<br>
 
 Comment out the CCP_INTERNAL line by inserting two slashes at the line's beginning. Then remove the two slashes at the start of the line containing the name of the CCP you intend to use. Save the file.<br>
 
@@ -140,7 +141,18 @@ The objective of RunCPM is **not** to emulate a Z80 CP/M computer perfectly, but
 This will obviously prevent the accurate physical emulation of disk drives, so applications like **MOVCPM** and **STAT** will not be useful.<br>
 They are still provided on the master disk A.ZIP just to maintain compatibility with DRI's official CP/M distribution.
 
-At the moment only CP/M 2.2 is fully supported. Support for CP/M 3.0 is in the works.
+CP/M 2.2 is fully supported. CP/M 3 is supported when RunCPM is built with CPM3 (see below).
+
+## CP/M 3
+
+Building with CPM3 (`make posix CPM3=1 build`, or `#define CPM3` in globals.h) makes the emulated BDOS report version 3.1 and enables the CP/M 3 BDOS calls. The BIOS and BDOS are still emulated, but they now keep a real System Control Block on the last 100 bytes of the BDOS page, a character device table (CRT, LPT and AUX) with I/O redirection, the CP/M 3 error modes and messages, multi-sector transfers of up to 128 records, date stamped directory records and a directory label, so DRI's own utilities (DIR, SHOW, SETDEF, DATE, DEVICE, PIP, SUBMIT, GET, PUT and others) work.
+
+To boot like a real CP/M 3 system, also select the Digital Research CCP: `make posix CCP=DR3 CPM3=1 build`, or `#define CCP_DR3` together with `#define CPM3` in globals.h. RunCPM then loads **CCP.COM** from A: user 0 at 0100h on every boot, as a CP/M 3 BIOS does, so copy CCP.COM from a CP/M 3 distribution there. The header is shown only on a cold boot.<br>
+The internal CCP and the external CP/M 2.2 CCPs can also be used with CPM3. They run CP/M 3 programs, but they are not the CP/M 3 CCP: chaining, RSXes and the CCP fields of the System Control Block need CCP_DR3. ABDOS cannot be used together with CPM3.
+
+CP/M 2.2 programs that patch the BDOS, like XSUB, do not work under CP/M 3, as on a real CP/M 3 system. Use the CP/M 3 versions instead.
+
+With the internal CCP the BDOS now sits at 0xFC00 (it was 0xFD00), to make room for a real allocation vector, so STAT and other programs show the real free space of each drive.
 
 The IN/OUT instructions are used to implement the communication between the soft CPU BIOS and BDOS and the equivalent RunCPM functions, therefore these instructions are unusable for any other purpose.
 
