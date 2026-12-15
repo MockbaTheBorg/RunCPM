@@ -118,9 +118,7 @@ void setup(void) {
       _PatchBIOS();
 #endif
       while (true) {
-#ifdef CCP_DR3
-        if (Status != STATUS_RESTART) // Like CP/M 3, only show the header on a cold boot
-#endif
+        if (Status != STATUS_RESTART) // Like CP/M, only show the header on a cold boot
           _puts(CCPHEAD);
         _PatchCPM();
 	Status = STATUS_RUNNING;

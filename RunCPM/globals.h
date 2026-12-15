@@ -346,7 +346,8 @@ enum eSCBOffset {
     SCB_CLPERR = 0x10,   // Program return code (word)
     SCB_CCPDRV = 0x13,   // CCP default drive
     SCB_CCPUSR = 0x14,   // CCP default user
-    SCB_CCPFLG1 = 0x17,  // CCP flags 1 (80h = chain, 40h = chain keeps drive/user)
+    SCB_CCPFLG1 = 0x17,  // CCP flags 1 (80h = chain, 40h = chain keeps drive/user, 02h = RSX only load)
+    SCB_CCPFLG2 = 0x18,  // CCP flags 2 (bits 18h: command search order 0 = COM, 08h = COM,SUB, 10h = SUB,COM)
     SCB_CCPFLG3 = 0x19,  // CCP flags 3 (02h = cold boot already done)
     SCB_CONWIDTH = 0x1A, // Console width (columns - 1)
     SCB_COLUMN = 0x1B,   // Console column
@@ -367,6 +368,9 @@ enum eSCBOffset {
     SCB_RESEL = 0x41,    // FCB flag
     SCB_FX = 0x43,       // Current BDOS function number
     SCB_USER = 0x44,     // Current user number
+    SCB_DCNT = 0x45,     // Directory entry of the last search (word)
+    SCB_SEARCHA = 0x47,  // FCB address of the last search (word)
+    SCB_SEARCHL = 0x49,  // Length of the last search
     SCB_MULTICNT = 0x4A, // Multi-sector count
     SCB_ERRMODE = 0x4B,  // BDOS error mode
     SCB_DRVCHAIN = 0x4C, // Drive search chain (4 bytes)
@@ -421,11 +425,13 @@ static uint8 firstBoot = TRUE;  // True if this is the first boot
 #define AUTOEXEC "AUTOEXEC.TXT" // Name of the autoexec file
 #define BOOTONLY FALSE          // If TRUE, the autoexec file will only be loaded on the first boot
 
-#ifdef CPM3
+#if defined(CPM3) && !defined(CCP_DR3)
 /* BDOS function 47 (Chain To Program) state: the command line a program
    chained to, to be run by the CCP after the next warm boot */
 static uint8 chainCmd[128];
 static uint8 chainLoad = 0;
+static uint8 chainKeep = 0;  // E = 0FFh: the chained program keeps the current drive/user
+static uint8 chainDrive = 0; // Drive at the time of the chain
 #endif
 
 static uint32 timer;

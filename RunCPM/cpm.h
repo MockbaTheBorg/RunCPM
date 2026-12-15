@@ -686,6 +686,7 @@ static void _SCBinit(void) {
     _RamWrite(SCBaddr + SCB_DRVCHAIN + 2, 0xFF);
     _RamWrite(SCBaddr + SCB_DRVCHAIN + 3, 0xFF);
     _RamWrite(SCBaddr + SCB_TEMPDRV, 0x01);   // A:, where RunCPM looks for $$$.SUB
+    _RamWrite(SCBaddr + SCB_CCPFLG2, 0x08);   // Search order COM, SUB: RunCPM runs .SUB files as commands
     _RamWrite(SCBaddr + SCB_BDOSFLGS, 0x80);  // Long error messages
     #if BANKS > 1
     _RamWrite16(SCBaddr + SCB_COMBASE, COMMONaddr);
@@ -811,6 +812,119 @@ static void _devout(uint16 scbVector, uint8 c) {
     #define _conout(c) _putcon(c)
     #define _listout(c) _lstout(c)
     #define _auxout(c) _punout(c)
+#endif
+
+#if defined(CPM3) && !defined(ABDOS)
+/*
+   Resident System Extensions (RSXs), as the CP/M 3 LOADER RSX handles them.
+   A COM file that starts with a RET (0C9h) carries a header page made by
+   GENCOM: 0101h = size of the program, 0103h = SCB setting code (RET or JP),
+   then from 0110h one 16 byte entry per RSX (offset in the file, length,
+   non-banked only flag, name). Each RSX is relocated to the top of the TPA,
+   chained in below the BDOS (or the RSXs already loaded), and the program is
+   moved down from 0200h to 0100h.
+   RSX header: 06h JP start, 09h JP next, 0Ch previous, 0Eh remove flag,
+   0Fh non-banked flag, 10h name, 18h end of chain (LOADER) flag.
+ */
+#define RSX_NEXT  0x0B
+#define RSX_PREV  0x0C
+#define RSX_WARM  0x0E
+#define RSX_END   0x18
+
+/* Points the BDOS entry at 0006h and the SCB top of TPA at the RSX (or BDOS) page */
+static void _RSXsetTop(uint8 page) {
+    _RamWrite16(0x0006, ((uint16)page << 8) | 0x06);
+    _RamWrite16(SCBaddr + SCB_MXTPA, ((uint16)page << 8) | 0x06);
+}
+
+/* Adds the RSX at page dest on top of the chain */
+static void _RSXchain(uint8 dest) {
+    uint16 cur = (uint16)dest << 8;
+    uint16 nxt = _RamRead16(0x0006) & 0xFF00;
+    uint8 i;
+    for (i = 0; i < 6; ++i) // serial number
+        _RamWrite(cur + i, _RamRead(nxt + i));
+    _RamWrite(cur + RSX_END, 0x00);
+    _RamWrite16(cur + RSX_PREV, 0x0007); // previous: the base page BDOS vector
+    _RamWrite16(nxt + RSX_PREV, cur + RSX_NEXT);
+    _RamWrite(cur + RSX_NEXT - 1, 0x06); // next: JP to the next RSX (or BDOS)
+    _RamWrite(cur + RSX_NEXT, (uint8)(nxt >> 8));
+    _RSXsetTop(dest);
+}
+
+/* Removes the RSXs with the remove flag on, as the LOADER does on a warm boot
+   or on BDOS 59 with DE = 0 */
+static void _RSXremove(void) {
+    uint8 page = _RamRead(0x0007);
+    uint8 n = 0;
+    while (page != (uint8)(BDOSjmppage >> 8) && page > 0x01 && n++ < 64) {
+        uint16 cur = (uint16)page << 8;
+        uint8 next;
+        if (_RamRead(cur + RSX_END)) // the LOADER (end of the chain)
+            break;
+        next = _RamRead(cur + RSX_NEXT);
+        if (_RamRead(cur + RSX_WARM)) {
+            uint16 prev = _RamRead16(cur + RSX_PREV);
+            _RamWrite(prev, next); // previous now jumps to the next one
+            _RamWrite(prev - 1, 0x06);
+            _RamWrite16(((uint16)next << 8) + RSX_PREV, prev);
+            if (!(prev >> 8)) // it was the lowest RSX
+                _RSXsetTop(next);
+        }
+        page = next;
+    }
+}
+
+/* Loads the RSXs of the COM file at 0100h. top is the address after the loaded
+   file. Returns 0 if done (or no RSXs), 0FEh if they do not fit */
+static uint8 _RSXload(uint16 top) {
+    uint16 d, comsize;
+    uint8 loadtop = (uint8)((top + 255) >> 8);
+    if (_RamRead(0x0100) != RET)
+        return 0x00;
+    comsize = _RamRead16(0x0101);
+    for (d = 0x0110; d < 0x0200; d += 16) {
+        uint16 off = _RamRead16(d), len = _RamRead16(d + 2), i, src;
+        uint8 dest, bias, map = 0;
+        if (!off)
+            break;
+#if BANKS > 1
+        if (_RamRead(d + 4) == 0xFF) // only for non-banked systems
+            continue;
+#endif
+        if (!len)
+            continue;
+        dest = (uint8)(_RamRead(0x0007) - 1 - ((len - 1) >> 8));
+        if (dest < 0x0F || dest < loadtop || dest >= _RamRead(0x0007))
+            return 0xFE;
+        src = 0x0100 + off;
+        for (i = 0; i < len; ++i)
+            _RamWrite(((uint16)dest << 8) + i, _RamRead(src + i));
+        bias = dest - 1; // RSXs are linked at 0100h
+        for (i = 0; i < len; ++i) { // relocate by the bit map that follows the code
+            if (!(i & 7))
+                map = _RamRead(src + len + (i >> 3));
+            if (map & 0x80)
+                _RamWrite(((uint16)dest << 8) + i, _RamRead(((uint16)dest << 8) + i) + bias);
+            map <<= 1;
+        }
+        _RSXchain(dest);
+    }
+    if (_RamRead(0x0200) == RET) // RSX only: no program to run
+        _RamWrite(SCBaddr + SCB_CCPFLG1, _RamRead(SCBaddr + SCB_CCPFLG1) | 0x02);
+    for (d = 0; d < comsize; ++d) // move the program down to 0100h
+        _RamWrite(0x0100 + d, _RamRead(0x0200 + d));
+    return 0x00;
+}
+
+/* Warm boot RSX handling: keep them after a RSX only load, remove the
+   temporary ones otherwise */
+static void _RSXwarm(void) {
+    uint8 f = _RamRead(SCBaddr + SCB_CCPFLG1);
+    if (!(f & 0x02))
+        _RSXremove();
+    _RamWrite(SCBaddr + SCB_CCPFLG1, f & 0xFD);
+}
 #endif
 
 void _Bios(void) {
@@ -1015,6 +1129,7 @@ void _Bios(void) {
  */
 static uint8 dirLabelState = 0; // 1 = a file entry is held back, 2 = no files after the label
 static uint8 dirHeld[128];
+static uint16 dirCount = 0; // Directory entry count of the search, for the SCB
 
 /* Completes the directory record in the DMA buffer for the entry found at index 0 */
 static void _dirRecord(uint8 user) {
@@ -1058,6 +1173,12 @@ static uint8 _BdosSearchFirst(uint16 fcbaddr) {
     uint8 i, all = (_RamRead(fcbaddr) == '?'); // '?' drive: every directory entry, label included
     uint8 result;
     dirLabelState = 0;
+    // The search state the BDOS keeps in the SCB: programs (ERASE) save and
+    // restore it around other calls, and copy the search FCB back to searcha
+    dirCount = 0;
+    _RamWrite16(SCBaddr + SCB_DCNT, 0);
+    _RamWrite16(SCBaddr + SCB_SEARCHA, fcbaddr);
+    _RamWrite(SCBaddr + SCB_SEARCHL, all ? 0 : 15);
     result = _SearchFirst(fcbaddr, TRUE);
     if (Status == STATUS_RESTART || bdosHwErr)
         return result;
@@ -1079,6 +1200,7 @@ static uint8 _BdosSearchFirst(uint16 fcbaddr) {
 
 static uint8 _BdosSearchNext(uint16 fcbaddr) {
     uint8 i, result;
+    _RamWrite16(SCBaddr + SCB_DCNT, ++dirCount);
     if (dirLabelState == 1) {
         for (i = 0; i < 128; ++i)
             _RamWrite(dmaAddr + i, dirHeld[i]);
@@ -2060,11 +2182,10 @@ void _Bdos(void) {
         }
         chainCmd[n] = 0;
         chainLoad = 1;
-        if (LOW_REGISTER(DE) != 0xFF) { // do not inherit drive/user
-            userCode = 0;
-            cDrive = oDrive = 0;
-            _RamWrite(DSKByte, 0x00);
-        }
+        // E = 0FFh: the chained program keeps the current drive/user,
+        // otherwise it runs on the CCP's drive/user, as on CP/M 3
+        chainKeep = (LOW_REGISTER(DE) == 0xFF);
+        chainDrive = cDrive;
         Status = STATUS_RESTART; // warm boot into the CCP
 #endif
         break;
@@ -2169,8 +2290,17 @@ void _Bdos(void) {
      */
     case P_LOAD: {
 #ifdef CPM3
-        if (WORD16(DE) != 0)
+        if (WORD16(DE) != 0) {
             HL = _LoadOverlay(DE);
+    #ifndef ABDOS
+            // A program loaded at 0100h may carry RSXs, as the LOADER handles it
+            if (!HL && _RamRead16(WORD16(DE) + 33) == 0x0100 && _RamRead(0x0100) == RET) {
+                HL = _RSXload(0x0100 + (uint16)_sys_filesize(&filename[0]));
+            }
+        } else {
+            _RSXremove();
+    #endif
+        }
 #else
         HL = 0x00FF;
 #endif

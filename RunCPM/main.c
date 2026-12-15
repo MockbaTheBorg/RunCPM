@@ -110,9 +110,7 @@ int main(int argc, char *argv[]) {
     _PatchBIOS();
     #endif
     while (TRUE) {
-    #ifdef CCP_DR3
-        if (Status != STATUS_RESTART) // Like CP/M 3, only show the header on a cold boot
-    #endif
+        if (Status != STATUS_RESTART) // Like CP/M, only show the header on a cold boot
             _puts(CCPHEAD);
         _PatchCPM(); // Patches the CP/M entry points and other things in
         Status = 0;

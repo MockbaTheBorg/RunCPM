@@ -147,8 +147,11 @@ CP/M 2.2 is fully supported. CP/M 3 is supported when RunCPM is built with CPM3 
 
 Building with CPM3 (`make posix CPM3=1 build`, or `#define CPM3` in globals.h) makes the emulated BDOS report version 3.1 and enables the CP/M 3 BDOS calls. The BIOS and BDOS are still emulated, but they now keep a real System Control Block on the last 100 bytes of the BDOS page, a character device table (CRT, LPT and AUX) with I/O redirection, the CP/M 3 error modes and messages, multi-sector transfers of up to 128 records, date stamped directory records and a directory label, so DRI's own utilities (DIR, SHOW, SETDEF, DATE, DEVICE, PIP, SUBMIT, GET, PUT and others) work.
 
-To boot like a real CP/M 3 system, also select the Digital Research CCP: `make posix CCP=DR3 CPM3=1 build`, or `#define CCP_DR3` together with `#define CPM3` in globals.h. RunCPM then loads **CCP.COM** from A: user 0 at 0100h on every boot, as a CP/M 3 BIOS does, so copy CCP.COM from a CP/M 3 distribution there. The header is shown only on a cold boot.<br>
-The internal CCP and the external CP/M 2.2 CCPs can also be used with CPM3. They run CP/M 3 programs, but they are not the CP/M 3 CCP: chaining, RSXes and the CCP fields of the System Control Block need CCP_DR3. ABDOS cannot be used together with CPM3.
+To boot DRI's own CCP, as a real CP/M 3 system does, also select it: `make posix CCP=DR3 CPM3=1 build`, or `#define CCP_DR3` together with `#define CPM3` in globals.h. RunCPM then loads **CCP.COM** from A: user 0 at 0100h on every boot, as a CP/M 3 BIOS does, so copy CCP.COM from a CP/M 3 distribution there. The header is shown only on a cold boot.<br>
+The internal CCP also works the CP/M 3 way when built with CPM3: it loads programs with RSXs (GET, PUT, SAVE and the CP/M 3 SUBMIT work), follows the drive search chain and the COM/SUB search order set with SETDEF, accepts several commands on a line separated by `!`, skips a command that starts with `:` when the previous program failed, runs PROFILE.SUB on a cold boot (when there is no AUTOEXEC.TXT), and handles BDOS 47 (Chain To Program) as CP/M 3 does. Like a real CP/M 3 system, the disks are only reset on a cold boot or after a ^C at the prompt.<br>
+The external CP/M 2.2 CCPs can also be used with CPM3. They run CP/M 3 programs, but they are not the CP/M 3 CCP. ABDOS cannot be used together with CPM3.
+
+RunCPM does not keep the R/O and SYS file attributes: SET [RO] and SET [SYS] are accepted but have no effect.
 
 CP/M 2.2 programs that patch the BDOS, like XSUB, do not work under CP/M 3, as on a real CP/M 3 system. Use the CP/M 3 versions instead.
 

@@ -10,7 +10,16 @@
 #define SecFCB      0x006C              // Secondary part of FCB for renaming files
 #define Trampoline  (CmdFCB + 36)       // Trampoline for running external commands
 
-#define inBuf       (BDOSjmppage - 256) // Input buffer location
+#ifdef CPM3
+// The input buffer and the top of the TPA sit below the lowest RSX, if any
+    #define tpaTop  ((uint16)_RamRead(0x0007) << 8) // Page of the BDOS entry at 0006h
+#else
+    #define tpaTop  BDOSjmppage
+#endif
+uint16 inBufAddr = BDOSjmppage - 256;   // Input buffer location, set below the TPA top
+#define inBuf       inBufAddr           // before each command (RSXs may move the top)
+#define RSXstub     (tpaTop - 0x10)     // Calls the BDOS through the RSX chain: RSXs
+                                        // only act on calls from below them
 #define cmdLen      125                 // Maximum size of a command line (sz+rd+cmd+\0)
 
 #define defDMA      0x0080              // Default DMA address
@@ -35,6 +44,10 @@ uint8 submitRecords = 0;                // Number of records on the Submit file
 uint8 prompt[PROMPT_SIZE] = "\r\n  >";  // Command prompt
 uint16 cmdBufferPtr, errorPtr;          // Pointer to the command buffer, and error position
 uint8 bufferLen = 0;                    // Actual size of the typed command line
+#ifdef CPM3
+uint8 multiCmd[128];                    // Commands left after a ! on the command line
+uint8 multiLen = 0;
+#endif
 
 typedef struct {
     const char *name;
@@ -49,12 +62,42 @@ void _ccp_bios(uint8 function) {
 
 // Used to call BDOS from inside the CCP
 uint16 _ccp_bdos(uint8 function, uint16 de) {
+#ifdef CPM3
+    // With RSXs loaded (GET, SUBMIT, PUT...) the CCP calls go through them too,
+    // as the CCP's own calls to 0005h do on a real CP/M 3 system
+    if (_RamRead16(0x0006) != BDOSjmppage + 6 && Status == STATUS_RUNNING) {
+        _RamWrite(RSXstub, CALL); // CALL 0005h
+        _RamWrite16(RSXstub + 1, 0x0005);
+        _RamWrite(RSXstub + 3, JP); // JP USERF (back to the CCP)
+        _RamWrite16(RSXstub + 4, BIOSjmppage + B_USERF);
+        SET_LOW_REGISTER(BC, function);
+        DE = de;
+        PC = RSXstub;
+        SP = RSXstub;
+        Z80run(cpuDelayInstructions);
+        if (Status == STATUS_RETURN)
+            Status = STATUS_RUNNING;
+        return (HL & 0xffff);
+    }
+#endif
     SET_LOW_REGISTER(BC, function);
     DE = de;
     _Bdos();
 
     return (HL & 0xffff);
 } // _ccp_bdos
+
+// Prints a string. With RSXs loaded it goes through the BDOS, so PUT sees it
+void _ccp_puts(const char *str) {
+#ifdef CPM3
+    if (_RamRead16(0x0006) != BDOSjmppage + 6) {
+        while (*str)
+            _ccp_bdos(C_WRITE, (uint8)*str++);
+        return;
+    }
+#endif
+    _puts(str);
+} // _ccp_puts
 
 // --- New Helper Functions for Printing ---
 
@@ -108,7 +151,7 @@ void _ccp_printFileDate(uint16 stamp) {
                                    31, 31, 30, 31, 30, 31};
 
     if (days == 0) { // no stamp recorded
-        _puts("       --       ");
+        _ccp_puts("       --       ");
         return;
     }
     days -= 1; // days since 1978-01-01
@@ -279,10 +322,10 @@ uint16 _ccp_fcbtonum() {
 
 // Asks for a key to continue, used by TYPE and LDIR
 void _ccp_askForKey(void) {
-    _puts("-- Press any key, ^C to quit --");
+    _ccp_puts("-- Press any key, ^C to quit --");
     _ccp_bios(B_CONIN);
-    _puts("\r");
-    _puts("                               \r");
+    _ccp_puts("\r");
+    _ccp_puts("                               \r");
 }
 
 #ifdef Internals
@@ -298,18 +341,18 @@ uint8 _ccp_dir(void) {
             _RamWrite(ParFCB + i, '?');
     dirHead[0] = _RamRead(ParFCB) ? _RamRead(ParFCB) + '@' : prompt[2];
 
-    _puts("\r\n");
+    _ccp_puts("\r\n");
     if (!_SearchFirst(ParFCB, TRUE)) {
-        _puts((char *)dirHead);
+        _ccp_puts((char *)dirHead);
         _ccp_printfcb(tmpFCB, FALSE);
         ++ccount;
 
         while (!_SearchNext(ParFCB, TRUE)) {
             if (!ccount) {
-                _puts("\r\n");
-                _puts((char *)dirHead);
+                _ccp_puts("\r\n");
+                _ccp_puts((char *)dirHead);
             } else {
-                _puts((char *)dirSep);
+                _ccp_puts((char *)dirSep);
             }
             _ccp_printfcb(tmpFCB, FALSE);
             ++ccount;
@@ -317,7 +360,7 @@ uint8 _ccp_dir(void) {
                 ccount = 0;
         }
     } else {
-        _puts("No file");
+        _ccp_puts("No file");
     }
     return 0;
 } // _ccp_dir
@@ -344,7 +387,7 @@ uint8 _ccp_ldir(void) {
             _RamWrite(ParFCB + i, '?');
     }
 
-    _puts("\r\n");
+    _ccp_puts("\r\n");
     if (!_SearchFirst(ParFCB, TRUE)) {
         do {
             _ccp_printfcb(tmpFCB, TRUE);
@@ -400,17 +443,17 @@ uint8 _ccp_ldir(void) {
                 padding--;
             }
             _ccp_printDec(size);
-            _puts(" bytes");
+            _ccp_puts(" bytes");
 
 #ifdef CPM3
             // CP/M 3: append the read/write status and date stamp, obtained
             // strictly through BDOS function 102 (Read File Date Stamps).
             if (!_ccp_bdos(F_TIMEDATE, tmpFCB)) {
-                _puts((_RamRead(tmpFCB + 9) & 0x80) ? "  R/O  " : "  R/W  ");
+                _ccp_puts((_RamRead(tmpFCB + 9) & 0x80) ? "  R/O  " : "  R/W  ");
                 _ccp_printFileDate(tmpFCB + 28); // update stamp at FCB+28
             } else {
-                _puts("  R/W  ");
-                _puts("       --       ");
+                _ccp_puts("  R/W  ");
+                _ccp_puts("       --       ");
             }
 #endif
 
@@ -431,12 +474,12 @@ uint8 _ccp_ldir(void) {
                     _ccp_bdos(F_CLOSE, tmpFCB);
                 }
                 // Print checksum
-                _puts("  ");
+                _ccp_puts("  ");
                 _ccp_printHex16(checksum);
-                _puts("h");
+                _ccp_puts("h");
             }
 
-            _puts("\r\n");
+            _ccp_puts("\r\n");
             l++;
             if (pageSize && (l == pageSize)) {
                 l = 0;
@@ -446,7 +489,7 @@ uint8 _ccp_ldir(void) {
             }
         } while (!_SearchNext(ParFCB, TRUE));
     } else {
-        _puts("No file");
+        _ccp_puts("No file");
     }
     return 0;
 } // _ccp_ldir
@@ -454,7 +497,7 @@ uint8 _ccp_ldir(void) {
 // ERA command - erases files
 uint8 _ccp_era(void) {
     if (_ccp_bdos(F_DELETE, ParFCB))
-        _puts("\r\nNo file");
+        _ccp_puts("\r\nNo file");
     return 0;
 } // _ccp_era
 
@@ -463,7 +506,7 @@ uint8 _ccp_type(void) {
     uint8 i, c, l = 0, p = 0;
     uint16 a = 0;
 
-    _puts("\r\n");
+    _ccp_puts("\r\n");
     if (!_ccp_bdos(F_OPEN, ParFCB)) {
 
         while (!_ccp_bdos(F_READ, ParFCB)) {
@@ -492,7 +535,7 @@ uint8 _ccp_type(void) {
                 break;
         }
     } else {
-        _puts("No file");
+        _ccp_puts("No file");
     }
     return 0;
 } // _ccp_type
@@ -511,12 +554,12 @@ uint8 _ccp_save(void) {
             --bufferLen;
         }
         _ccp_nameToFCB(SecFCB); // Loads file name onto the ParFCB
-        _puts("\r\n");
+        _ccp_puts("\r\n");
         if (_ccp_bdos(F_MAKE, SecFCB)) {
-            _puts("Err: create");
+            _ccp_puts("Err: create");
         } else {
             if (_ccp_bdos(F_OPEN, SecFCB)) {
-                _puts("Err: open");
+                _ccp_puts("Err: open");
             } else {
                 pages *= 2; // Calculates the number of CP/M blocks to write
                 dma = defLoad;
@@ -550,7 +593,7 @@ uint8 _ccp_ren(void) {
         _RamWrite(SecFCB + i, ch);
     }
     if (_ccp_bdos(F_RENAME, ParFCB))
-        _puts("\r\nNo file");
+        _ccp_puts("\r\nNo file");
     return 0;
 } // _ccp_ren
 
@@ -574,8 +617,8 @@ uint8 _ccp_cls(void) {
 
 // EXIT command - terminates RunCPM
 uint8 _ccp_exit(void) {
-    _puts("\r\nTerminating RunCPM.");
-    _puts("\r\nCPU Halted.");
+    _ccp_puts("\r\nTerminating RunCPM.");
+    _ccp_puts("\r\nCPU Halted.");
     Status = STATUS_EXIT;
     return (FALSE);
 } // _ccp_exit
@@ -587,10 +630,10 @@ uint8 _ccp_page(void) {
 
     if (r < 256) {
         pageSize = (uint8)r;
-        _puts("\r\nPage size set to ");
+        _ccp_puts("\r\nPage size set to ");
         _ccp_printDec(pageSize);
-        _puts(" lines");
-        _puts("\r\n");
+        _ccp_puts(" lines");
+        _ccp_puts("\r\n");
         error = FALSE;
     }
     return (error);
@@ -598,7 +641,7 @@ uint8 _ccp_page(void) {
 
 // VER command - displays the CCP version
 uint8 _ccp_ver(void) {
-    _puts(CCPHEAD);
+    _ccp_puts(CCPHEAD);
     return (FALSE);
 }
 
@@ -648,11 +691,11 @@ uint8 _ccp_dump(void) {
                 addr += c - 'a' + 10;
         }
         // Dump memory
-        _puts("\r\n");
+        _ccp_puts("\r\n");
         while (!done) {
             // Print address
             _ccp_printHex16(addr);
-            _puts(": ");
+            _ccp_puts(": ");
 
             // Print hex bytes
             // Optimization: Use direct pointer if available
@@ -661,13 +704,13 @@ uint8 _ccp_dump(void) {
                 _ccp_printHex8(ptr[i]);
                 _ccp_bdos(C_WRITE, ' ');
             }
-            _puts(" ");
+            _ccp_puts(" ");
             // Print ASCII
             for (i = 0; i < 16; ++i) {
                 uint8 b = ptr[i];
                 _ccp_bdos(C_WRITE, (b >= 32 && b < 127) ? b : '.');
             }
-            _puts("\r\n");
+            _ccp_puts("\r\n");
             addr += 16;
             if ((addr & 0x7F) == 0) { // Every 128 bytes, pause
                 _ccp_askForKey();
@@ -679,10 +722,10 @@ uint8 _ccp_dump(void) {
     } else {
         // Assume file, try to open
         if (_ccp_bdos(F_OPEN, ParFCB)) {
-            _puts("\r\nNo file");
+            _ccp_puts("\r\nNo file");
             return 0;
         }
-        _puts("\r\n");
+        _ccp_puts("\r\n");
         uint32 faddr = 0;
         done = 0;
         while (!done) {
@@ -696,20 +739,20 @@ uint8 _ccp_dump(void) {
                 // Print file offset (24-bit)
                 _ccp_printHex8((faddr >> 16) & 0xFF);
                 _ccp_printHex16(faddr & 0xFFFF);
-                _puts(": ");
+                _ccp_puts(": ");
                 
                 // Print hex
                 for (i = 0; i < 16; ++i) {
                     _ccp_printHex8(dmaPtr[l * 16 + i]);
                     _ccp_bdos(C_WRITE, ' ');
                 }
-                _puts(" ");
+                _ccp_puts(" ");
                 // Print ASCII
                 for (i = 0; i < 16; ++i) {
                     uint8 b = dmaPtr[l * 16 + i];
                     _ccp_bdos(C_WRITE, (b >= 32 && b < 127) ? b : '.');
                 }
-                _puts("\r\n");
+                _ccp_puts("\r\n");
                 faddr += 16;
             }
             // Pause every 128 bytes
@@ -731,16 +774,16 @@ uint8 _ccp_vol(void) {
     uint8 bytesread;
     uint8 i, j;
 
-    _puts("\r\nVolumes on ");
+    _ccp_puts("\r\nVolumes on ");
     _putcon(folder[0]);
-    _puts(":\r\n");
+    _ccp_puts(":\r\n");
 
     for (i = 0; i < 16; ++i) {
         folder[2] = i < 10 ? i + 48 : i + 55;
         if (_sys_exists(folder)) {
             _putcon(i < 10 ? ' ' : '1');
             _putcon(i < 10 ? folder[2] : 38 + i);
-            _puts(": ");
+            _ccp_puts(": ");
             filename[2] = i < 10 ? i + 48 : i + 55;
             bytesread = (uint8)_sys_readseq(filename, 0);
             if (!bytesread) {
@@ -751,7 +794,7 @@ uint8 _ccp_vol(void) {
                     _putcon(_RamRead(dmaAddr + j));
                 }
             }
-            _puts("\r\n");
+            _ccp_puts("\r\n");
         }
     }
     return (error);
@@ -761,11 +804,11 @@ uint8 _ccp_vol(void) {
 // Usage: COPY <src> <dest>
 uint8 _ccp_copy(void) {
     if (_RamRead(ParFCB + 1) == ' ') {
-        _puts("\r\nNo source");
+        _ccp_puts("\r\nNo source");
         return 0;
     }
     if (_RamRead(SecFCB + 1) == ' ') {
-        _puts("\r\nNo dest");
+        _ccp_puts("\r\nNo dest");
         return 0;
     }
 
@@ -780,36 +823,36 @@ uint8 _ccp_copy(void) {
     }
 
     if (_ccp_bdos(F_OPEN, ParFCB) == 255) {
-        _puts("\r\nSource not found");
+        _ccp_puts("\r\nSource not found");
         return 0;
     }
     
     _ccp_bdos(F_DELETE, CmdFCB); // Delete dest if exists
     
     if (_ccp_bdos(F_MAKE, CmdFCB) == 255) {
-        _puts("\r\nDir full");
+        _ccp_puts("\r\nDir full");
         return 0;
     }
     
     if (_ccp_bdos(F_OPEN, CmdFCB) == 255) {
-        _puts("\r\nErr open dest");
+        _ccp_puts("\r\nErr open dest");
         return 0;
     }
     
-    _puts("\r\nCopying...");
+    _ccp_puts("\r\nCopying...");
     
     // Use 128 byte buffer at defDMA
     while(TRUE) {
         _ccp_bdos(F_DMAOFF, defDMA);
         if (_ccp_bdos(F_READ, ParFCB) != 0) break; // EOF (or error, assumed EOF for now)
         if (_ccp_bdos(F_WRITE, CmdFCB) != 0) {
-            _puts("\r\nDisk full");
+            _ccp_puts("\r\nDisk full");
             break;
         }
     }
     
     _ccp_bdos(F_CLOSE, CmdFCB);
-    _puts(" Done.");
+    _ccp_puts(" Done.");
     return 0;
 } // _ccp_copy
 
@@ -829,7 +872,7 @@ uint8 _ccp_echo(void) {
     // Skip spaces after command
     while (_RamRead(ptr) == ' ') ptr++;
     
-    _puts("\r\n");
+    _ccp_puts("\r\n");
     
     // Print the rest
     while (_RamRead(ptr) != 0) {
@@ -867,7 +910,7 @@ uint8 _ccp_poke(void) {
     }
     
     _RamWrite(addr, (uint8)val);
-    _puts("\r\nOK");
+    _ccp_puts("\r\nOK");
     return 0;
 } // _ccp_poke
 
@@ -941,7 +984,7 @@ static void _ccp_dateShow(void) {
     _ccp_bdos(T_GET, dat);
     days = _RamRead(dat) | (_RamRead(dat + 1) << 8);
     _ccp_dayToYMD(days, &year, &month, &day);
-    _puts((char *)_ccp_wday[(days - 1) % 7]); // 1978-01-01 was a Sunday
+    _ccp_puts((char *)_ccp_wday[(days - 1) % 7]); // 1978-01-01 was a Sunday
     _ccp_bdos(C_WRITE, ' ');
     _ccp_print2(month);
     _ccp_bdos(C_WRITE, '/');
@@ -991,7 +1034,7 @@ static uint8 _ccp_dateSet(uint8 mo, uint8 dy, uint8 yr, uint8 hh, uint8 mi,
     _RamWrite(dat + 3, ((mi / 10) << 4) | (mi % 10));
     _RamWrite(dat + 4, ((ss / 10) << 4) | (ss % 10));
     // Per the manual, wait for a keystroke so the time can be set precisely
-    _puts("\r\nPress any key to set time");
+    _ccp_puts("\r\nPress any key to set time");
     _ccp_bios(B_CONIN);
     _ccp_bdos(T_SET, dat);
     return (0);
@@ -1023,7 +1066,7 @@ uint8 _ccp_date(void) {
         arg[j++] = _RamRead(defDMA + 1 + i++);
     arg[j] = 0;
 
-    _puts("\r\n");
+    _ccp_puts("\r\n");
 
     if (j == 0) { // DATE -> display once
         _ccp_dateShow();
@@ -1062,14 +1105,14 @@ uint8 _ccp_date(void) {
                 (_RamRead(defDMA + 3) & 0x0F);
         ct[2] = ((_RamRead(defDMA + 4) >> 4) & 0x0F) * 10 +
                 (_RamRead(defDMA + 4) & 0x0F);
-        _puts("Enter today's date (MM/DD/YY): ");
+        _ccp_puts("Enter today's date (MM/DD/YY): ");
         _ccp_readLine(arg, 20);
         if (_ccp_parseNums(arg, nums, 3) >= 3) {
             cd[0] = nums[0];
             cd[1] = nums[1];
             cd[2] = nums[2];
         }
-        _puts("\r\nEnter the time (HH:MM:SS): ");
+        _ccp_puts("\r\nEnter the time (HH:MM:SS): ");
         _ccp_readLine(arg, 20);
         if (_ccp_parseNums(arg, nums, 3) >= 3) {
             ct[0] = nums[0];
@@ -1077,24 +1120,24 @@ uint8 _ccp_date(void) {
             ct[2] = nums[2];
         }
         if (_ccp_dateSet(cd[0], cd[1], cd[2], ct[0], ct[1], ct[2])) {
-            _puts("\r\nInvalid date or time");
+            _ccp_puts("\r\nInvalid date or time");
             return (0);
         }
-        _puts("\r\n");
+        _ccp_puts("\r\n");
         _ccp_dateShow();
         return (0);
     }
 
     // Otherwise treat the tail as a time-specification MM/DD/YY HH:MM:SS
     if (_ccp_parseNums(arg, nums, 6) < 6) {
-        _puts("Invalid date or time");
+        _ccp_puts("Invalid date or time");
         return (0);
     }
     if (_ccp_dateSet(nums[0], nums[1], nums[2], nums[3], nums[4], nums[5])) {
-        _puts("\r\nInvalid date or time");
+        _ccp_puts("\r\nInvalid date or time");
         return (0);
     }
-    _puts("\r\n");
+    _ccp_puts("\r\n");
     _ccp_dateShow();
     return (0);
 } // _ccp_date
@@ -1104,31 +1147,31 @@ uint8 _ccp_date(void) {
 
 // ?/Help command
 uint8 _ccp_hlp(void) {
-    _puts("\r\nCCP Commands:\r\n");
-    _puts(" ?                  - Shows this list of commands\r\n");
-    _puts(" CLS                - Clears the screen\r\n");
-    _puts(" COPY <src> <dst>   - Copies a file\r\n");
+    _ccp_puts("\r\nCCP Commands:\r\n");
+    _ccp_puts(" ?                  - Shows this list of commands\r\n");
+    _ccp_puts(" CLS                - Clears the screen\r\n");
+    _ccp_puts(" COPY <src> <dst>   - Copies a file\r\n");
 #ifdef CPM3
-    _puts(" DATE [spec|C|SET]  - Shows or sets date/time (MM/DD/YY HH:MM:SS)\r\n");
+    _ccp_puts(" DATE [spec|C|SET]  - Shows or sets date/time (MM/DD/YY HH:MM:SS)\r\n");
 #endif
-    _puts(" DEL [<patt>]       - Alias to ERA\r\n");
-    _puts(" DIR [<patt>]       - Lists file directory\r\n");
-    _puts(" DUMP <addr|file>   - Hex+ASCII dump of memory or file\r\n");
-    _puts("                      addr = 4 hex digits\r\n");
-    _puts(" ECHO <text>        - Prints text to console\r\n");
-    _puts(" ERA [<patt>]       - Erases files\r\n");
-    _puts(" EXIT               - Terminates RunCPM\r\n");
-    _puts(" LDIR [<patt>] [/C] - Lists file directory with sizes\r\n");
-    _puts("                      /C option includes 16 bit checksum\r\n");
-    _puts(" PAGE [<n>]         - Sets the paging size for TYPE and LDIR\r\n");
-    _puts("                      n = 0 to 255, 0 disables paging\r\n");
-    _puts(" POKE <addr> <val>  - Writes a byte to memory (hex)\r\n");
-    _puts(" REN <new>=<old>    - Renames files\r\n");
-    _puts(" SAVE <n> <file>    - Saves memory pages (256 bytes) to file\r\n");
-    _puts(" TYPE <file>        - Displays file contents\r\n");
-    _puts(" USER <n>           - Changes user area\r\n");
-    _puts(" VER                - Displays the current CCP version\r\n");
-    _puts(" VOL [<drv>]        - Shows the volume INFO.TXT information\r\n");
+    _ccp_puts(" DEL [<patt>]       - Alias to ERA\r\n");
+    _ccp_puts(" DIR [<patt>]       - Lists file directory\r\n");
+    _ccp_puts(" DUMP <addr|file>   - Hex+ASCII dump of memory or file\r\n");
+    _ccp_puts("                      addr = 4 hex digits\r\n");
+    _ccp_puts(" ECHO <text>        - Prints text to console\r\n");
+    _ccp_puts(" ERA [<patt>]       - Erases files\r\n");
+    _ccp_puts(" EXIT               - Terminates RunCPM\r\n");
+    _ccp_puts(" LDIR [<patt>] [/C] - Lists file directory with sizes\r\n");
+    _ccp_puts("                      /C option includes 16 bit checksum\r\n");
+    _ccp_puts(" PAGE [<n>]         - Sets the paging size for TYPE and LDIR\r\n");
+    _ccp_puts("                      n = 0 to 255, 0 disables paging\r\n");
+    _ccp_puts(" POKE <addr> <val>  - Writes a byte to memory (hex)\r\n");
+    _ccp_puts(" REN <new>=<old>    - Renames files\r\n");
+    _ccp_puts(" SAVE <n> <file>    - Saves memory pages (256 bytes) to file\r\n");
+    _ccp_puts(" TYPE <file>        - Displays file contents\r\n");
+    _ccp_puts(" USER <n>           - Changes user area\r\n");
+    _ccp_puts(" VER                - Displays the current CCP version\r\n");
+    _ccp_puts(" VOL [<drv>]        - Shows the volume INFO.TXT information\r\n");
     return (FALSE);
 }
 
@@ -1187,6 +1230,122 @@ const Command *_ccp_cnum(void) {
 } // _ccp_cnum
 
 // External (.COM) command
+// Opens the command FCB as the CCP looks for programs: on the drive given, or
+// (CP/M 3) along the SCB drive search chain, then on A: user 0 and on the
+// current drive user 0. Returns TRUE if found; *user is set when the user
+// area was switched to 0 for it, and the FCB drive is left as found.
+static bool _ccp_search(uint8 *user) {
+    uint8 drive = _RamRead(CmdFCB); // Get the drive from the command FCB
+    bool found = FALSE;
+
+#ifdef CPM3
+    if (!drive) { // Try the drives of the search chain (0 = default drive)
+        uint8 i, d, def = currentDrive + 1;
+        bool defTried = FALSE;
+        for (i = 0; i < 4 && !found; ++i) {
+            d = _RamRead(SCBaddr + SCB_DRVCHAIN + i);
+            if (d > 16)
+                break;
+            if (!d || d == def) {
+                if (defTried)
+                    continue;
+                defTried = TRUE;
+                d = 0;
+            }
+            _RamWrite(CmdFCB, d);
+            found = !_ccp_bdos(F_OPEN, CmdFCB);
+        }
+        if (!found)
+            _RamWrite(CmdFCB, 0x00);
+    } else
+#endif
+        found = !_ccp_bdos(F_OPEN, CmdFCB); // Look for the program on the FCB drive
+    if (!found) {                    // If not found
+        if (!drive) {                // and the search was on the default drive
+            _RamWrite(CmdFCB, 0x01); // Then look on drive A: user 0
+            if (currentUser) {
+                *user = currentUser;          // Save the current user
+                _ccp_bdos(F_USERNUM, 0x0000); // then set it to 0
+            }
+            found = !_ccp_bdos(F_OPEN, CmdFCB);
+            if (!found) {                               // If still not found then
+                if (currentUser) {                      // If current user not = 0
+                    _RamWrite(CmdFCB, 0x00);            // look on current drive user 0
+                    found = !_ccp_bdos(F_OPEN, CmdFCB); // and try again
+                }
+            }
+        }
+    }
+    if (!found) {
+        _RamWrite(CmdFCB, drive);          // restore previous drive
+        _ccp_bdos(F_USERNUM, currentUser); // restore to previous user
+    }
+    return found;
+}
+
+// Sets the type of the command FCB
+static void _ccp_setType(const char *type) {
+    _RamWrite(CmdFCB + 9, type[0]);
+    _RamWrite(CmdFCB + 10, type[1]);
+    _RamWrite(CmdFCB + 11, type[2]);
+}
+
+// Looks for a .SUB file and, if found, changes the command into SUBMIT <file>
+static bool _ccp_trySub(uint8 *user, uint8 *drive) {
+    bool found;
+    int i;
+
+    _ccp_setType("SUB");
+    *drive = _RamRead(CmdFCB);
+    found = _ccp_search(user);
+    if (!found)
+        return FALSE;
+
+    // move FCB's (CmdFCB --> ParFCB --> SecFCB)
+    uint8 *secPtr = (uint8 *)_RamSysAddr(SecFCB);
+    uint8 *parPtr = (uint8 *)_RamSysAddr(ParFCB);
+    uint8 *cmdPtr = (uint8 *)_RamSysAddr(CmdFCB);
+    for (i = 0; i < 16; i++) {
+        secPtr[i] = parPtr[i]; // ParFCB to SecFCB
+        parPtr[i] = cmdPtr[i]; // CmdFCB to ParFCB
+    }
+    // (Re)Initialize the CmdFCB
+    _ccp_initFCB(CmdFCB, 36);
+
+    // put 'SUBMIT.COM' in CmdFCB
+    const char *str = "SUBMIT  COM";
+    for (i = 0; i < 11; i++)
+        _RamWrite(CmdFCB + i + 1, str[i]);
+
+    // now try to find SUBMIT.COM: on the default drive and, if the .SUB file
+    // was not given a drive, also where programs are looked for
+    if (*drive)
+        found = !_ccp_bdos(F_OPEN, CmdFCB);
+    else
+        found = _ccp_search(user);
+    if (found) {
+        // insert "@" into command buffer
+        // note: this is so the rest will be parsed correctly
+        bufferLen = _RamRead(defDMA);
+        if (bufferLen < cmdLen) {
+            bufferLen++;
+            _RamWrite(defDMA, bufferLen);
+        }
+        uint8 lc = '@';
+        for (i = 0; i < bufferLen; i++) {
+            uint8 nc = _RamRead(defDMA + 1 + i);
+            _RamWrite(defDMA + 1 + i, lc);
+            lc = nc;
+        }
+    }
+    return found;
+}
+
+#ifdef CPM3
+static bool chainRun = FALSE; // The command comes from BDOS 47 (Chain To Program)
+static bool ccpReset = TRUE;  // Reset the disks on the next CCP start
+#endif
+
 uint8 _ccp_ext(void) {
     bool error = TRUE, found = FALSE;
     uint8 drive = 0, user = 0;
@@ -1196,142 +1355,52 @@ uint8 _ccp_ext(void) {
     bool wasSUB =
         ((_RamRead(CmdFCB + 9) == 'S') && (_RamRead(CmdFCB + 10) == 'U') &&
          (_RamRead(CmdFCB + 11) == 'B'));
+    bool subFirst = FALSE, subAllowed = TRUE;
 
-    if (!wasSUB) {
-        if (wasBlank) {
-            _RamWrite(CmdFCB + 9, 'C'); // first look for a .COM file
-            _RamWrite(CmdFCB + 10, 'O');
-            _RamWrite(CmdFCB + 11, 'M');
-        }
-
-        drive = _RamRead(CmdFCB);           // Get the drive from the command FCB
-        found = !_ccp_bdos(F_OPEN, CmdFCB); // Look for the program on the FCB
-                                            // drive, current or specified
-        if (!found) {                       // If not found
-            if (!drive) {                   // and the search was on the default drive
-                _RamWrite(CmdFCB, 0x01);    // Then look on drive A: user 0
-                if (currentUser) {
-                    user = currentUser;           // Save the current user
-                    _ccp_bdos(F_USERNUM, 0x0000); // then set it to 0
-                }
-                found = !_ccp_bdos(F_OPEN, CmdFCB);
-                if (!found) {                               // If still not found then
-                    if (currentUser) {                      // If current user not = 0
-                        _RamWrite(CmdFCB, 0x00);            // look on current drive user 0
-                        found = !_ccp_bdos(F_OPEN, CmdFCB); // and try again
-                    }
-                }
-            }
-        }
-        if (!found) {
-            _RamWrite(CmdFCB, drive);      // restore previous drive
-            _ccp_bdos(F_USERNUM, currentUser); // restore to previous user
-        }
+#ifdef CPM3
+    if (wasBlank) { // CP/M 3 search order, set by SETDEF [ORDER=(...)]
+        uint8 order = _RamRead(SCBaddr + SCB_CCPFLG2) & 0x18;
+        subFirst = (order == 0x10);
+        subAllowed = (order != 0x00);
     }
+#endif
+    if (submitFlag) // don't auto-submit while executing a submit file
+        subAllowed = FALSE;
 
+    if (wasBlank && subFirst && subAllowed)
+        found = _ccp_trySub(&user, &drive);
+    if (!found && !wasSUB) {
+        if (wasBlank)
+            _ccp_setType("COM"); // look for a .COM file
+        drive = _RamRead(CmdFCB);
+        found = _ccp_search(&user);
+    }
     // if .COM not found then look for a .SUB file
-    if ((wasBlank || wasSUB) && !found &&
-        !submitFlag) { // don't auto-submit while executing a submit file
-        _RamWrite(CmdFCB + 9, 'S');
-        _RamWrite(CmdFCB + 10, 'U');
-        _RamWrite(CmdFCB + 11, 'B');
-
-        drive = _RamRead(CmdFCB);           // Get the drive from the command FCB
-        found = !_ccp_bdos(F_OPEN, CmdFCB); // Look for the program on the FCB
-                                            // drive, current or specified
-        if (!found) {                       // If not found
-            if (!drive) {                   // and the search was on the default drive
-                _RamWrite(CmdFCB, 0x01);    // Then look on drive A: user 0
-                if (currentUser) {
-                    user = currentUser;           // Save the current user
-                    _ccp_bdos(F_USERNUM, 0x0000); // then set it to 0
-                }
-                found = !_ccp_bdos(F_OPEN, CmdFCB);
-                if (!found) {                               // If still not found then
-                    if (currentUser) {                      // If current user not = 0
-                        _RamWrite(CmdFCB, 0x00);            // look on current drive user 0
-                        found = !_ccp_bdos(F_OPEN, CmdFCB); // and try again
-                    }
-                }
-            }
-        }
-        if (!found) {
-            _RamWrite(CmdFCB, drive);      // restore previous drive
-            _ccp_bdos(F_USERNUM, currentUser); // restore to previous user
-        }
-
-        if (found) {
-            //_puts(".SUB file found!\n");
-            int i;
-
-            // move FCB's (CmdFCB --> ParFCB --> SecFCB)
-            // Optimization: Use direct pointers for FCB copying
-            uint8* secPtr = (uint8*)_RamSysAddr(SecFCB);
-            uint8* parPtr = (uint8*)_RamSysAddr(ParFCB);
-            uint8* cmdPtr = (uint8*)_RamSysAddr(CmdFCB);
-            
-            for (i = 0; i < 16; i++) {
-                // ParFCB to SecFCB
-                secPtr[i] = parPtr[i];
-                // CmdFCB to ParFCB
-                parPtr[i] = cmdPtr[i];
-            }
-            // (Re)Initialize the CmdFCB
-            _ccp_initFCB(CmdFCB, 36);
-
-            // put 'SUBMIT.COM' in CmdFCB
-            const char *str = "SUBMIT  COM";
-            int s = (int)strlen(str);
-            for (i = 0; i < s; i++)
-                _RamWrite(CmdFCB + i + 1, str[i]);
-
-            // now try to find SUBMIT.COM file
-            found =
-                !_ccp_bdos(F_OPEN, CmdFCB);  // Look for the program on the FCB
-                                             // drive, current or specified
-            if (!found) {                    // If not found
-                if (!drive) {                // and the search was on the default drive
-                    _RamWrite(CmdFCB, 0x01); // Then look on drive A: user 0
-                    if (currentUser) {
-                        user = currentUser;           // Save the current user
-                        _ccp_bdos(F_USERNUM, 0x0000); // then set it to 0
-                    }
-                    found = !_ccp_bdos(F_OPEN, CmdFCB);
-                    if (!found) {      // If still not found then
-                        if (currentUser) { // If current user not = 0
-                            _RamWrite(CmdFCB,
-                                      0x00);                    // look on current drive user 0
-                            found = !_ccp_bdos(F_OPEN, CmdFCB); // and try again
-                        }
-                    }
-                }
-            }
-            if (found) {
-                // insert "@" into command buffer
-                // note: this is so the rest will be parsed correctly
-                bufferLen = _RamRead(defDMA);
-                if (bufferLen < cmdLen) {
-                    bufferLen++;
-                    _RamWrite(defDMA, bufferLen);
-                }
-                uint8 lc = '@';
-                for (i = 0; i < bufferLen; i++) {
-                    uint8 nc = _RamRead(defDMA + 1 + i);
-                    _RamWrite(defDMA + 1 + i, lc);
-                    lc = nc;
-                }
-            }
-        }
-    }
+    if (!found && (wasBlank || wasSUB) && subAllowed && !subFirst)
+        found = _ccp_trySub(&user, &drive);
 
     if (found) { // Program was found somewhere
-        _puts("\r\n");
+        _ccp_puts("\r\n");
+#ifdef CPM3
+        // Load it with BDOS 59, through the RSXs (SAVE acts on it), as the CP/M 3
+        // CCP does: the load also takes care of a RSX header (GENCOM)
+        _RamWrite16(CmdFCB + 33, defLoad);
+        _RamWrite(CmdFCB + 35, 0);
+        if (_ccp_bdos(P_LOAD, CmdFCB) & 0xFF) {
+            if (user)
+                _ccp_bdos(F_USERNUM, currentUser);
+            _RamWrite(CmdFCB, drive);
+            _ccp_puts("\r\nCannot load Program");
+            return (FALSE);
+        }
+        _ccp_bdos(F_DMAOFF, defDMA);
+        _RamWrite(0x0050, _RamRead(CmdFCB)); // The command drive, as the CP/M 3 CCP sets it
+#else
         _ccp_bdos(F_DMAOFF, loadAddr);       // Sets the DMA address for the loading
         while (!_ccp_bdos(F_READ, CmdFCB)) { // Loads the program into memory
             loadAddr += 128;
-            if (loadAddr ==
-                BDOSjmppage) { // Breaks if it reaches the end of TPA
-                _puts("\r\nNo Memory");
+            if (loadAddr == inBuf + 256) { // Breaks if it reaches the end of TPA
+                _ccp_puts("\r\nNo Memory");
                 break;
             }
             _ccp_bdos(F_DMAOFF,
@@ -1339,6 +1408,7 @@ uint8 _ccp_ext(void) {
         }
         _ccp_bdos(F_DMAOFF,
                   defDMA); // Points the DMA offset back to the default
+#endif
 
         if (user) {                        // If a user was selected
             _ccp_bdos(F_USERNUM, currentUser); // Set it back
@@ -1348,23 +1418,42 @@ uint8 _ccp_ext(void) {
                   drive); // Set the command FCB drive back to what it was
         cDrive = oDrive;  // And restore cDrive
 
+#ifdef CPM3
+        // The program return code starts at 0, unless the program was chained
+        if (!chainRun) {
+            programRetCode = 0;
+            _SCBexport();
+        }
+        chainRun = FALSE;
+#endif
+
         // Place a trampoline to call the external command
         // as it may return using RET instead of JP 0000h
         loadAddr = Trampoline;
         _RamWrite(loadAddr, CALL); // CALL 0100h
         _RamWrite16(loadAddr + 1, defLoad);
+#ifdef CPM3
+        _RamWrite(loadAddr + 3, JP); // JP 0000h: on CP/M 3 a RET ends in a warm boot,
+        _RamWrite16(loadAddr + 4, 0x0000); // which RSXs (SAVE) may intercept
+#else
         _RamWrite(loadAddr + 3, JP); // JP USERF
         _RamWrite16(loadAddr + 4, BIOSjmppage + B_USERF);
+#endif
 
         Z80reset(); // Resets the Z80 CPU
         SET_LOW_REGISTER(BC,
                          _RamRead(DSKByte)); // Sets C to the current drive/user
         PC = loadAddr;                       // Sets CP/M application jump point
-        SP = BDOSjmppage;                    // Sets the stack to the top of the TPA
+        SP = tpaTop;                         // Sets the stack to the top of the TPA
 
         Z80run(cpuDelayInstructions); // Starts Z80 simulation
         PC = 0;   // Resets the PC/SP after command execution
         SP = 0;
+        if (Status == STATUS_RETURN) // The program ended with a RET
+            Status = STATUS_RUNNING;
+#ifdef CPM3
+        _RSXwarm(); // The program ended: a warm boot removes the temporary RSXs
+#endif
 
         error = FALSE;
     }
@@ -1380,13 +1469,13 @@ uint8 _ccp_ext(void) {
 void _ccp_cmdError() {
     uint8 ch;
 
-    _puts("\r\n");
+    _ccp_puts("\r\n");
     while ((ch = _RamRead(errorPtr++))) {
         if (ch == ' ')
             break;
         _ccp_bdos(C_WRITE, toupper(ch));
     }
-    _puts("?\r\n");
+    _ccp_puts("?\r\n");
 } // _ccp_cmdError
 
 // Reads input, either from the $$$.SUB or console
@@ -1410,7 +1499,7 @@ void _ccp_readInput(void) {
         for (i = 0; i <= chars; ++i)
             _RamWrite(inBuf + i + 1, _RamRead(defDMA + i));
         _RamWrite(inBuf + i + 1, 0);
-        _puts((char *)_RamSysAddr(inBuf + 2));
+        _ccp_puts((char *)_RamSysAddr(inBuf + 2));
         if (submitRecords) {
             _RamWrite(BatchFCB + 15, submitRecords); // Drops the record just consumed
             _RamWrite(BatchFCB + 14, 0x00);          // Clears the unmodified flag set by F_OPEN
@@ -1477,7 +1566,29 @@ bool _ccp_parseDriveUser(bool *errorFlag) {
 void _ccp(void) {
     uint8 i;
 
+    inBufAddr = tpaTop - 256;
+#ifdef CPM3
+    // CP/M 3 resets the disks on a cold boot or after a ^C at the CCP prompt,
+    // not on the warm boot that ends every program
+    if (ccpReset) {
+        submitFlag = (bool)_ccp_bdos(DRV_ALLRESET, 0x0000);
+        ccpReset = FALSE;
+    } else {
+        submitFlag = (bool)_CheckSUB();
+        multiRecordCount = 1;
+        _ccp_bdos(F_DMAOFF, defDMA);
+    }
+#else
     submitFlag = (bool)_ccp_bdos(DRV_ALLRESET, 0x0000);
+#endif
+#ifdef CPM3
+    if (chainLoad) { // BDOS 47: the chained program runs on the drive/user it was
+        if (chainKeep) // given (E = 0FFh), or else on the CCP's
+            currentDrive = chainDrive;
+        else
+            _ccp_bdos(F_USERNUM, currentUser);
+    }
+#endif
     _ccp_bdos(DRV_SET, currentDrive);
 
     for (i = 0; i < 36; ++i) {
@@ -1501,6 +1612,23 @@ void _ccp(void) {
         _RamWrite(inBuf, cmdLen);
         _RamWrite(inBuf + 1, bufferLen);
         chainLoad = 0;
+        chainRun = TRUE;
+    } else if (!(_RamRead(SCBaddr + SCB_CCPFLG3) & 0x02) && !_sys_exists((uint8 *)AUTOEXEC)) {
+        // Cold boot: run PROFILE.SUB if there is one, as the CP/M 3 CCP does
+        static const char profile[] = "SUBMIT PROFILE";
+        uint8 path[16] = {'A', FOLDERCHAR, '0', FOLDERCHAR, 0};
+        _RamWrite(SCBaddr + SCB_CCPFLG3, _RamRead(SCBaddr + SCB_CCPFLG3) | 0x02);
+        strcat((char *)path, "PROFILE.SUB");
+        bufferLen = 0;
+        if (_sys_exists(path) && !submitFlag) {
+            while (profile[bufferLen]) {
+                _RamWrite(inBuf + 2 + bufferLen, profile[bufferLen]);
+                ++bufferLen;
+            }
+        }
+        _RamWrite(inBuf + 2 + bufferLen, 0x00);
+        _RamWrite(inBuf, cmdLen);
+        _RamWrite(inBuf + 1, bufferLen);
     } else
 #endif
     if (firstBoot && !submitFlag) {
@@ -1524,6 +1652,8 @@ void _ccp(void) {
     }
 
     while (TRUE) {
+        if (!bufferLen)
+            inBufAddr = tpaTop - 256;
         currentDrive = (uint8)_ccp_bdos(DRV_GET, 0x0000);  // Get current drive
         currentUser = (uint8)_ccp_bdos(F_USERNUM, 0x00FF); // Get current user
         _RamWrite(DSKByte,
@@ -1535,11 +1665,39 @@ void _ccp(void) {
         sprintf((char *)prompt, "\r\n%c%u%c", 'A' + currentDrive, currentUser,
                 submitFlag ? '$' : '>');
         if (!bufferLen) {
-            _puts((char *)prompt);
+            _ccp_puts((char *)prompt);
 
             _RamWrite(inBuf,
                       cmdLen); // Sets the buffer size to read the command line
-            _ccp_readInput();
+#ifdef CPM3
+            if (multiLen) { // The next of multiple commands typed on one line
+                uint8 j = 0;
+                for (i = 0; i < multiLen; ++i)
+                    _RamWrite(inBuf + 2 + i, multiCmd[i]);
+                while (j < multiLen && multiCmd[j] == ' ')
+                    ++j;
+                for (; j < multiLen; ++j) { // show only this command
+                    if (multiCmd[j] == '!') {
+                        if (j + 1 < multiLen && multiCmd[j + 1] == '!')
+                            ++j;
+                        else
+                            break;
+                    }
+                    _ccp_bdos(C_WRITE, multiCmd[j]);
+                }
+                _RamWrite(inBuf + 1, multiLen);
+                multiLen = 0;
+            } else {
+                // Tell RSXs (GET, SUBMIT, PUT) the CCP is reading its command
+                _RamWrite(SCBaddr + SCB_CCPFLG2, _RamRead(SCBaddr + SCB_CCPFLG2) | 0xA0);
+                _ccp_readInput();
+                _RamWrite(SCBaddr + SCB_CCPFLG2, _RamRead(SCBaddr + SCB_CCPFLG2) & 0x5F);
+                if (Status == STATUS_RESTART) // ^C at the prompt: reset the disks
+                    ccpReset = TRUE;
+            }
+#else
+                _ccp_readInput();
+#endif
             if (Status == STATUS_RETURN)
                 Status = STATUS_RUNNING;
             bufferLen = _RamRead(inBuf + 1); // Obtains the number of bytes read
@@ -1561,6 +1719,41 @@ void _ccp(void) {
                 bufferLen = 0;                // Ignore the rest of the line
                 continue;
             }
+#ifdef CPM3
+            // ! separates multiple commands on a line (!! is a single !)
+            for (i = 0; i < bufferLen; ++i) {
+                if (_RamRead(cmdBufferPtr + i) != '!')
+                    continue;
+                if (_RamRead(cmdBufferPtr + i + 1) == '!') { // drop one of the two
+                    uint8 k;
+                    for (k = i + 1; k < bufferLen; ++k)
+                        _RamWrite(cmdBufferPtr + k, _RamRead(cmdBufferPtr + k + 1));
+                    --bufferLen;
+                    continue;
+                }
+                for (multiLen = 0; i + 1 + multiLen < bufferLen; ++multiLen)
+                    multiCmd[multiLen] = _RamRead(cmdBufferPtr + i + 1 + multiLen);
+                bufferLen = i;
+                _RamWrite(cmdBufferPtr + i, 0);
+                break;
+            }
+            // : runs the command only if the previous one did not fail
+            if (_RamRead(cmdBufferPtr) == ':') {
+                _SCBimport();
+                if ((programRetCode >> 8) == 0xFF && (programRetCode & 0xFF) != 0xFE) {
+                    bufferLen = 0;
+                    continue;
+                }
+                ++cmdBufferPtr;
+                --bufferLen;
+                while (_RamRead(cmdBufferPtr) == ' ' && bufferLen) {
+                    ++cmdBufferPtr;
+                    --bufferLen;
+                }
+                if (!bufferLen)
+                    continue;
+            }
+#endif
 
             // parse for DU: command line shortcut
             bool errorFlag = FALSE;
@@ -1625,7 +1818,7 @@ void _ccp(void) {
         if ((Status == STATUS_EXIT) || (Status == STATUS_RESTART))
             break;
     }
-    _puts("\r\n");
+    _ccp_puts("\r\n");
 } // _ccp
 
 #endif // ifndef CCP_H
