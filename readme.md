@@ -51,6 +51,7 @@ RunCPM builds natively on Visual Studio.
 
 For building on other systems run `make yyy build`, where "yyy" is:
 
+* **amiga** - cross-compiling for AmigaOS (68k) with the m68k-amigaos GCC, see below,
 * **macosx** - Mac OS X,
 * **mingw** - when building with MinGW under Windows,
 * **posix** - when building under Linux, FreeBSD etc,
@@ -173,6 +174,21 @@ There is a hardware design error on some clones and some revisions of the origin
 The solution is to use the serial port 1 = RX1 and TX1
 For that, you have to replace all occurrences of "Serial." with "Serial1."
 https://github.com/MockbaTheBorg/RunCPM/issues/117 - @Guidol70
+
+## AmigaOS
+
+RunCPM runs on AmigaOS 2.04 or later, on any 680x0 processor. It was tested on emulated Amigas (A500 Plus, A600, A1200) with Kickstart 2.04 to 3.2. A ready to use archive with icons and a drive A is on Aminet as misc/emu/RunCPM.lha.
+
+RunCPM is cross-compiled with the m68k-amigaos GCC toolchain, which is available as a Docker image:
+
+`docker run --rm -v "$PWD":/work -w /work amigadev/crosstools:m68k-amigaos make -C RunCPM amiga build`
+
+This builds for the 68020 and later. Add `M68K=68000` for a version that runs on all processors. The other options, like CCP and CPM3, work as on the other platforms.
+
+Start RunCPM from a shell in the folder that holds the A folder. It uses the shell window as its console:
+* The Amiga console only knows a part of the ANSI/VT100 sequences, so some full screen applications may not build their screens correctly.
+* The cursor keys send the WordStar keys ^E (up), ^X (down), ^S (left) and ^D (right). Other special keys are ignored. Note that ^X deletes to the left of the cursor on the command line of the internal CCP.
+* The close gadget of the window ends RunCPM, like EXIT.
 
 ## CP/M Software
 
