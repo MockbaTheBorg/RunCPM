@@ -2674,7 +2674,7 @@ void _Bdos(void) {
 
     /*
        C = 250 (FAh) : HostOS
-       Returns: A = 0x00 - Windows / 0x01 - Arduino / 0x02 - Posix / 0x03 - Dos / 0x04 - Teensy / 0x05 - ESP32 / 0x06 - STM32
+       Returns: A = 0x00 - Windows / 0x01 - Arduino / 0x02 - Posix / 0x03 - Dos / 0x04 - Teensy / 0x05 - ESP32 / 0x06 - STM32 / 0x07 - Pico / 0x08 - AmigaOS
      */
     case F_HOSTOS: {
         HL = HostOS;

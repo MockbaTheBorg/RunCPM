@@ -1,0 +1,93 @@
+# AmigaOS 3.x (m68k) Makefile for RunCPM
+#
+# Cross compiles with the m68k-amigaos GCC toolchain (bebbo/AmigaDev), as found
+# in the Docker image amigadev/crosstools:m68k-amigaos.
+# Needs AmigaOS 2.04 or later, no additional libraries.
+
+PROG = RunCPM
+
+MFILE = Makefile.amiga
+
+# Compiler command
+CC = m68k-amigaos-gcc
+
+# Minimum processor: 68020 (also runs on 68030/040/060) or 68000
+# Example: `make amiga M68K=68000 build`
+M68K ?= 68020
+
+# C runtime library: libnix. The default, newlib, can't seek beyond the end of a file
+CRT = -mcrt=nix20
+
+# Flags to pass to the compiler
+CFLAGS = -Wall -O2 -Wno-unused-variable
+
+ifeq ($(DEBUG),1)
+CFLAGS := -Wall -O0 -Wno-unused-variable -g -DDEBUG=1 -DDEBUGLOG=1
+endif
+
+CFLAGS += $(CRT) -m$(M68K)
+
+# Address variables relative to a register: smaller and faster. See amiga_ram.h.
+# The buffers of the debug build are too large for that
+ifneq ($(DEBUG),1)
+BASEREL = -fbaserel
+CFLAGS += $(BASEREL) -include amiga_ram.h
+endif
+
+# Build date for the AmigaOS version string
+CFLAGS += -DBUILDDATE=\"$(shell date +%d.%m.%Y)\"
+
+# CCP selection: define one CCP macro when invoking make to select the CCP
+# Example: `make amiga CCP=DR build`
+ifdef CCP
+CFLAGS += -DCCP_$(CCP)
+endif
+
+# CPU selection: define `CPU` to the header filename to include, e.g. cpu1
+# Example: `make amiga CPU=cpu2 build`
+ifdef CPU
+CFLAGS += -DCPU=\"$(CPU).h\"
+endif
+
+# Enable CPM3 extension
+# Example: `make amiga CPM3=1 build`
+ifdef CPM3
+CFLAGS += -DCPM3
+endif
+
+# Number of memory banks
+# Example: `make amiga BANKS=2 build`
+ifdef BANKS
+CFLAGS += -DBANKS=$(BANKS)
+endif
+
+# Flags to pass to the linker
+LDFLAGS = $(CRT) -m$(M68K) $(BASEREL)
+
+# Without symbols, except for debugging
+ifneq ($(DEBUG),1)
+LDFLAGS += -s
+endif
+
+# Objects to build
+OBJS = main.o
+
+# Clean up program
+RM = rm -f
+
+#------------------------------------------------------------------------
+
+all: $(PROG)
+
+$(PROG): main.o
+	$(CC) $(OBJS) -o $(PROG) $(LDFLAGS)
+
+main.o: main.c $(wildcard *.h) $(MFILE)
+	$(CC) $(CFLAGS) -c main.c
+
+rebuild: clean all
+
+.PHONY: clean
+clean:
+	$(RM) *.o
+	$(RM) $(PROG)
