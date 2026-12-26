@@ -1089,4 +1089,76 @@ static uint8 _CheckSUB(void) {
     return (result);
 }
 
+#ifndef ABDOS
+/* XSUB: feeds the lines of a submit job to the programs that read them with BDOS 10.
+   DRI's XSUB.COM stays resident to do it, but it only works below a 2K CCP and it loops
+   on CP/M 3. So when it runs, RunCPM turns this on instead, and it works with any CCP */
+static uint8 xsubActive = FALSE;
+
+// Checks if a BDOS call comes from DRI's XSUB.COM asking for the CP/M version. The return address
+// is checked too, as the program is still in memory after it ends
+static uint8 _isXSUB(void) {
+    static const char id[] = "Extended Submit Vers";
+    uint8 i;
+
+    #ifdef INT_HANDOFF
+    if (_RamRead16(SP + 2) != 0x0188) // above the return address pushed by RST 10h
+    #else
+    if (_RamRead16(SP) != 0x0188)
+    #endif
+        return (FALSE);
+    for (i = 0; id[i]; ++i) {
+        if (_RamRead(0x0107 + i) != id[i])
+            return (FALSE);
+    }
+    return (TRUE);
+}
+
+// Moves the next line of $$$.SUB (its last record) to the console buffer at addr: size, count, characters
+// Returns FALSE, and turns XSUB off, when there are no more lines
+static uint8 _XSUBline(uint16 addr) {
+    uint8 name[] = {'A', FOLDERCHAR, '0', FOLDERCHAR, '$', '$', '$', '.', 'S', 'U', 'B', 0};
+    uint8 saved[BlkSZ];
+    uint16 oDMA = dmaAddr;
+    uint8 i, count, result;
+    long records = _sys_filesize(&name[0]) / BlkSZ;
+
+    if (records < 1 || records > BlkEX) { // The CCPs do not go past the first extent either
+        xsubActive = FALSE;
+        return (FALSE);
+    }
+    // The record goes through the default DMA buffer, which is then put back as it was
+    dmaAddr = 0x0080;
+    for (i = 0; i < BlkSZ; ++i)
+        saved[i] = _RamRead(dmaAddr + i);
+    result = _sys_readseq(&name[0], (records - 1) * BlkSZ);
+    for (i = 0; i < BlkSZ; ++i) {
+        count = _RamRead(dmaAddr + i);
+        _RamWrite(dmaAddr + i, saved[i]);
+        saved[i] = count;
+    }
+    dmaAddr = oDMA;
+    if (result) {
+        xsubActive = FALSE;
+        return (FALSE);
+    }
+    if (records > 1)
+        _Truncate((char *)name, (uint8)(records - 1));
+    else
+        _sys_deletefile(&name[0]);
+
+    count = saved[0];
+    if (count > BlkSZ - 1)
+        count = BlkSZ - 1;
+    if (count > _RamRead(addr))
+        count = _RamRead(addr);
+    _RamWrite((addr + 1) & 0xFFFF, count);
+    for (i = 0; i < count; ++i) {
+        _RamWrite((addr + 2 + i) & 0xFFFF, saved[i + 1]);
+        _putcon(saved[i + 1]);
+    }
+    return (TRUE);
+}
+#endif
+
 #endif

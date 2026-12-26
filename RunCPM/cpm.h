@@ -1539,6 +1539,11 @@ void _Bdos(void) {
             // otherwise fall through and fill the DMA buffer interactively
         }
     #endif // ifdef CPM3
+        if (xsubActive && chrsMax && _XSUBline(chrsMaxIdx)) { // XSUB: the line comes from the submit job
+            HL = _RamRead(chrsCntIdx);
+            _putcon('\r'); // Gives a visual feedback that read ended
+            break;
+        }
         uint8 curCol = 0;                     // this is the cursor column (relative to where it started)
 
         while (chrsMax) {
@@ -1786,6 +1791,15 @@ void _Bdos(void) {
        Returns: B=H=system type, A=L=version number
      */
     case S_BDOSVER: {
+        #ifndef ABDOS
+        if (_isXSUB()) { // XSUB.COM asks for the version before it installs itself. RunCPM does its job instead
+            xsubActive = TRUE;
+            _puts("\r\n(xsub active)");
+            SET_LOW_REGISTER(BC, P_TERMCPM);
+            _Bdos();
+            break;
+        }
+        #endif
         #ifdef CPM3
             HL = 0x31;
         #else
