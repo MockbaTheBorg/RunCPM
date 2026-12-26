@@ -134,10 +134,34 @@ static int _SelectDisk(uint8 dr) {
     return (result);
 }
 
+// Checks if a FCB names the submit job file, $$$.SUB. Some CCPs use a lower case type, so case is ignored
+static uint8 _isBatch(CPM_FCB *F) {
+    static const char name[] = "$$$     SUB";
+    uint8 i;
+
+    for (i = 0; i < 11; ++i) {
+        if (toupper((i < 8 ? F->fn[i] : F->tp[i - 8]) & 0x7F) != name[i])
+            return (FALSE);
+    }
+    return (TRUE);
+}
+
+#ifdef CPM3
+// The CP/M 3 BDOS flags in the SCB that a file starting with $ got a directory entry
+// The CP/M 3 CCP only looks for $$$.SUB when this flag is set
+static void _FlagSUB(CPM_FCB *F) {
+    if ((F->fn[0] & 0x7F) == '$')
+        _RamWrite(SCBaddr + SCB_CCPFLG1, _RamRead(SCBaddr + SCB_CCPFLG1) | 0x01);
+}
+#endif
+
 // Converts a FCB entry onto a host OS filename string
+// $$$.SUB is always kept on drive A: user 0, whatever the drive and user asked for. SUBMIT and the
+// CCPs do not agree on where it lives, so this makes any SUBMIT work with any CCP from anywhere
 static uint8 _FCBtoHostname(uint16 fcbaddr, uint8 *fullname) {
     uint8 addDot = TRUE;
     CPM_FCB *F = (CPM_FCB *)_RamSysAddr(fcbaddr);
+    uint8 batch = _isBatch(F);
     uint8 i = 0;
     uint8 unique = TRUE;
     uint8 c;
@@ -147,9 +171,11 @@ static uint8 _FCBtoHostname(uint16 fcbaddr, uint8 *fullname) {
     } else {
         *(fullname++) = cDrive + 'A';
     }
+    if (batch)
+        fullname[-1] = 'A';
     *(fullname++) = FOLDERCHAR;
 
-    *(fullname++) = toupper(tohex(userCode));
+    *(fullname++) = batch ? '0' : toupper(tohex(userCode));
     *(fullname++) = FOLDERCHAR;
 
     if (F->dr != '?') {
@@ -454,13 +480,16 @@ static uint16 _CloseFile(uint16 fcbaddr) {
     uint8 result = 0xff;
     uint8 hwerr = 0x00;
 
+#ifdef CPM3
+    _FlagSUB(F);
+#endif
     if (!_SelectDisk(F->dr)) {
         if (!(F->s2 & 0x80)) { // if file is modified
             if (!RW) {
                 _FCBtoHostname(fcbaddr, &filename[0]);
                 if (!filename[4])
                     return (((uint16)hwerr << 8) | result); // Invalid filename
-                if (fcbaddr == BatchFCB)
+                if (fcbaddr == BatchFCB && _isBatch(F))
                     _Truncate((char *)filename, F->rc); // Truncate $$$.SUB to F->rc CP/M records so SUBMIT.COM can work
 
                 /* Under CP/M3, if F5' (top bit of fn[4]) is set then the pending
@@ -495,6 +524,9 @@ static uint8 _MakeFile(uint16 fcbaddr) {
     uint8 result = 0xff;
     uint8 i;
 
+#ifdef CPM3
+    _FlagSUB(F);
+#endif
     if (!_SelectDisk(F->dr)) {
         if (!RW) {
             _FCBtoHostname(fcbaddr, &filename[0]);
@@ -588,6 +620,11 @@ static uint8 _DeleteFile(uint16 fcbaddr) {
                 }
 #endif
                 _FCBtoHostname(tmpFCB, &filename[0]);
+                if (_isBatch((CPM_FCB *)_RamSysAddr(tmpFCB)) && !_isBatch(F)) {
+                    // A wildcard deletes a $$$.SUB from where it was found, not the one on A: user 0
+                    filename[0] = (F->dr && F->dr != '?' ? F->dr - 1 : cDrive) + 'A';
+                    filename[2] = toupper(tohex(userCode));
+                }
                 if (_sys_deletefile(&filename[0])) {
                     deleted = 0x00;
                 } else {
@@ -914,8 +951,8 @@ static uint8 _GetFileSize(uint16 fcbaddr) {
 }
 
 #ifdef CPM3
-// Truncates a file to the random record count held in the FCB (record * 128
-// bytes). Returns 0 on success, 0xFF on error.
+// Truncates a file so that the random record held in the FCB is its last one.
+// Returns 0 on success, 0xFF on error or if the file does not have that record.
 static uint8 _TruncateFile(uint16 fcbaddr) {
     CPM_FCB *F = (CPM_FCB *)_RamSysAddr(fcbaddr);
     uint8 result = 0xff;
@@ -924,7 +961,7 @@ static uint8 _TruncateFile(uint16 fcbaddr) {
         if (!RW) {
             _FCBtoHostname(fcbaddr, &filename[0]);
             long records = F->r0 | (F->r1 << 8) | ((long)F->r2 << 16);
-            if (!_sys_truncate(&filename[0], records * 128))
+            if (records * BlkSZ < _sys_filesize(&filename[0]) && !_sys_truncate(&filename[0], (records + 1) * BlkSZ))
                 result = 0x00;
         }
     }
@@ -1043,14 +1080,10 @@ static uint8 _LoadOverlay(uint16 fcbaddr) {
 // Checks if there's a temp submit file present
 static uint8 _CheckSUB(void) {
     uint8 result;
-    uint8 oCode = userCode;                          // Saves the current user code (original BDOS does not do this)
-    _HostnameToFCB(tmpFCB, (uint8 *)"$???????.???"); // The original BDOS in fact only looks for a file which start with $
-#ifdef BATCHA
-    _RamWrite(tmpFCB, 1); // Forces it to be checked on drive A:
-#endif
-#ifdef BATCH0
-    userCode = 0; // Forces it to be checked on user 0
-#endif
+    uint8 oCode = userCode;                      // Saves the current user code (original BDOS does not do this)
+    _HostnameToFCB(tmpFCB, (uint8 *)"$$$.SUB"); // The original BDOS looks for any file which starts with $
+    _RamWrite(tmpFCB, 1);                        // $$$.SUB is always on drive A: user 0, see _FCBtoHostname
+    userCode = 0;
     result = (_SearchFirst(tmpFCB, FALSE) == 0x00) ? 0xff : 0x00;
     userCode = oCode; // Restores the current user code
     return (result);

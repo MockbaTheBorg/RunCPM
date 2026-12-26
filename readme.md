@@ -116,7 +116,7 @@ Comment out the CCP_INTERNAL line by inserting two slashes at the line's beginni
 
 Anytime you wish to change the CCP, you must repeat these steps and rebuild.
 
-**IMPORTANT NOTE** - CCP-Z80 expects the $$$.SUB to be created on the currently logged drive/user, so when using it, use SUBMITD.COM instead of SUBMIT.COM when starting SUBMIT jobs.
+**NOTE** - RunCPM always keeps the $$$.SUB file on drive A: user 0, whatever the drive/user a program asks for, so both SUBMIT.COM and SUBMITD.COM work with every CCP, from any drive and user area.
 
 **Contents of the "master" disk (A.ZIP) :**<br>
 The master disk A.ZIP contains a basic initial CP/M environment, with the source code for the CCPs and also the **EXIT** program, which ends RunCPM execution.<br>
