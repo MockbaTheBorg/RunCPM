@@ -21,6 +21,10 @@
     #define HostOS 0x07
 #endif
 
+/* Shorter clock estimation at startup, about 2 million Z80 instructions */
+#define CLOCKTEST_OUTER 500
+#define CLOCKTEST_INNER 1000
+
 // SdFat v2.x dropped File typedef; alias File32 (used with SdFat class)
 #if defined(SD_FAT_VERSION) && SD_FAT_VERSION >= 20000
 typedef File32 File;

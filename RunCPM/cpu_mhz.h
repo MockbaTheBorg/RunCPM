@@ -7,13 +7,8 @@
    executed at every start, so slow hosts may define smaller ones (each 1-65535)
    in their abstraction header */
 #ifndef CLOCKTEST_OUTER
-    #ifdef ARDUINO
-        #define CLOCKTEST_OUTER 500
-        #define CLOCKTEST_INNER 1000
-    #else
-        #define CLOCKTEST_OUTER 1000
-        #define CLOCKTEST_INNER 10000
-    #endif
+    #define CLOCKTEST_OUTER 1000
+    #define CLOCKTEST_INNER 10000
 #endif
 
 /* T-states for main Z80 instructions */
