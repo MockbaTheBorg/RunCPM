@@ -6,6 +6,11 @@
     #include <ctype.h>
 #endif
 
+/* Visual C++ doesn't know the GCC attributes, there they expand to nothing */
+#if defined(_MSC_VER) && !defined(__clang__)
+    #define __attribute__(x)
+#endif
+
 /* Definition of which CPU to use: cpu.h, cpu2.h, cpu3.h, cpu4.h */
 #ifndef CPU
     #define CPU "cpu1.h"
