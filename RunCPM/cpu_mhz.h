@@ -3,6 +3,19 @@
 
 #include <stdint.h>
 
+/* Loop counts of the clock estimation. About 4 * OUTER * INNER instructions are
+   executed at every start, so slow hosts may define smaller ones (each 1-65535)
+   in their abstraction header */
+#ifndef CLOCKTEST_OUTER
+    #ifdef ARDUINO
+        #define CLOCKTEST_OUTER 500
+        #define CLOCKTEST_INNER 1000
+    #else
+        #define CLOCKTEST_OUTER 1000
+        #define CLOCKTEST_INNER 10000
+    #endif
+#endif
+
 /* T-states for main Z80 instructions */
 static const uint8 z80_tstates_main[256] = {
     4, 10, 7, 6, 4, 4, 7, 4, 4, 11, 7, 6, 4, 4, 7, 4,
@@ -28,13 +41,8 @@ static const uint8 z80_tstates_main[256] = {
    estimated clock at which the CPU is running */
 static void Z80estimateClock(void) {
 	const uint8 testCode[] = {
-#ifdef ARDUINO
-		0x11, 0xF4, 0x01, // LD DE, 500
-		0x01, 0xE8, 0x03, // LD BC, 1000
-#else
-		0x11, 0xE8, 0x03, // LD DE, 1000
-		0x01, 0x10, 0x27, // LD BC, 10000
-#endif
+		0x11, CLOCKTEST_OUTER & 0xFF, CLOCKTEST_OUTER >> 8, // LD DE, CLOCKTEST_OUTER
+		0x01, CLOCKTEST_INNER & 0xFF, CLOCKTEST_INNER >> 8, // LD BC, CLOCKTEST_INNER
 		0x0B,             // DEC BC
 		0x78,             // LD A, B
 		0xB1,             // OR C
@@ -77,13 +85,8 @@ static void Z80estimateClock(void) {
 	uint8 t_jr = z80_tstates_main[0x20];
 	uint8 t_halt = z80_tstates_main[0x76];
 	
-#ifdef ARDUINO
-	uint16 outer_iters = 500;
-	uint16 inner_iters = 1000;
-#else
-	uint16 outer_iters = 1000;
-	uint16 inner_iters = 10000;
-#endif
+	uint16 outer_iters = CLOCKTEST_OUTER;
+	uint16 inner_iters = CLOCKTEST_INNER;
 	
 	uint64 inner_body = t_dec + t_ld_a + t_or + t_jr;
 	uint64 inner_exit = t_dec + t_ld_a + t_or + 7; // JR not taken
@@ -108,7 +111,10 @@ static void Z80estimateClock(void) {
     char buffer[64];
     sprintf(buffer, "%llu T-states in %llu ms\r\n", tstates, elapsedTime);
     _puts(buffer);
-    sprintf(buffer, "Estimated Z80 clock speed: %u MHz\r\n", estimatedMHz);
+    if (estimatedMHz < 10) // Slow hosts: show two decimals
+        sprintf(buffer, "Estimated Z80 clock speed: %u.%02u MHz\r\n", estimatedMHz, (uint32)(estimatedHz / 10000) % 100);
+    else
+        sprintf(buffer, "Estimated Z80 clock speed: %u MHz\r\n", estimatedMHz);
     _puts(buffer);
 	
 	// Reset CPU

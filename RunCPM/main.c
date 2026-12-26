@@ -30,6 +30,8 @@ should be kept the same.
         #include "abstraction_runvt.h"
     #elif defined(_WIN32)
         #include "abstraction_windows.h"
+    #elif defined(__amigaos__)
+        #include "abstraction_amiga.h"
     #else
         #include "abstraction_posix.h"
     #endif
