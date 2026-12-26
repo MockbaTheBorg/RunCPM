@@ -917,6 +917,7 @@ static uint8 _RSXload(uint16 top) {
     return 0x00;
 }
 
+#ifdef CCP_INTERNAL
 /* Warm boot RSX handling: keep them after a RSX only load, remove the
    temporary ones otherwise */
 static void _RSXwarm(void) {
@@ -925,6 +926,7 @@ static void _RSXwarm(void) {
         _RSXremove();
     _RamWrite(SCBaddr + SCB_CCPFLG1, f & 0xFD);
 }
+#endif
 #endif
 
 void _Bios(void) {
